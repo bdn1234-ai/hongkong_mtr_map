@@ -604,7 +604,7 @@ body.dark-theme .dropdown-item:hover { background: rgba(255,255,255,0.04); }
 }
 .result-stats {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
   margin-bottom: 12px;
 }
@@ -2182,7 +2182,7 @@ async function runSingle() {
     return;
   }
 
-  drawPathOnMap(data.path_segments, data.path_coords, state.selectedAlgo);
+  drawPathOnMap(data.path_segments, data.path_coords, state.selectedAlgo, data.explored_coords);
   showSingleResult(data);
   fitPath(data.path_coords);
 
@@ -2206,7 +2206,7 @@ async function runCompare() {
 
   const astarResult = compareData.results.find(r => r.algorithm_key === 'astar');
   if (astarResult && astarResult.found) {
-    drawPathOnMap(astarResult.path_segments, astarResult.path_coords, 'astar');
+    drawPathOnMap(astarResult.path_segments, astarResult.path_coords, 'astar', astarResult.explored_coords);
     fitPath(astarResult.path_coords);
     state.activeComparePath = 'astar';
   }
@@ -2216,19 +2216,47 @@ async function runCompare() {
 }
 
 // ── Draw Path & Animation Flow ────────────────────────────────────
-function drawPathOnMap(segments, coords, algoKey) {
+function drawPathOnMap(segments, coords, algoKey, exploredCoords = []) {
   clearPathLayers();
   const baseColor = COMPARE_COLORS[algoKey] || '#2563eb';
 
+  // 1. Draw explored nodes (beautiful translucent glowing circles in algorithm's color)
+  if (exploredCoords && exploredCoords.length) {
+    exploredCoords.forEach(coord => {
+      // Avoid drawing over start/end
+      if (coords && coords.length > 1) {
+        const start = coords[0], end = coords[coords.length - 1];
+        if ((coord[0] === start[0] && coord[1] === start[1]) || 
+            (coord[0] === end[0] && coord[1] === end[1])) {
+          return;
+        }
+      }
+
+      const exploredMarker = L.circleMarker([coord[0], coord[1]], {
+        radius: 5.5,
+        color: baseColor,
+        weight: 1.5,
+        opacity: 0.6,
+        fillColor: baseColor,
+        fillOpacity: 0.25,
+        zIndexOffset: 5
+      }).addTo(map);
+      
+      state.pathLayers.push(exploredMarker);
+    });
+  }
+
+  // 2. Thick glow underlay
   if (coords && coords.length > 1) {
     const glowLine = L.polyline(coords.map(c => [c[0], c[1]]), {
       color: baseColor,
-      weight: 12,
-      opacity: 0.15
+      weight: 16,
+      opacity: 0.22
     }).addTo(map);
     state.pathLayers.push(glowLine);
   }
 
+  // 3. Thick overlay paths colored by lines (weight: 8px for bold visibility)
   if (segments && segments.length) {
     segments.forEach(seg => {
       const from = state.stationMap[seg.from];
@@ -2237,37 +2265,48 @@ function drawPathOnMap(segments, coords, algoKey) {
       
       const segmentColor = seg.color || baseColor;
       
-      const flowLine = L.polyline([[from.lat, from.lng], [to.lat, to.lng]], {
+      // Layer A: Thick solid line representing MTR line color
+      const solidLine = L.polyline([[from.lat, from.lng], [to.lat, to.lng]], {
         color: segmentColor,
-        weight: 6,
+        weight: 8,
         opacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(map);
+      state.pathLayers.push(solidLine);
+
+      // Layer B: Thin, moving dashed flow overlay representing transit direction
+      const flowLine = L.polyline([[from.lat, from.lng], [to.lat, to.lng]], {
+        color: '#ffffff',
+        weight: 3,
+        opacity: 0.8,
         lineCap: 'round',
         lineJoin: 'round',
         className: 'path-line-active'
       }).addTo(map);
-      
       state.pathLayers.push(flowLine);
     });
   }
 
+  // 4. Start & Goal markers
   if (coords && coords.length) {
     const start = coords[0];
     const end = coords[coords.length - 1];
     
     const startMarker = L.circleMarker([start[0], start[1]], {
-      radius: 8,
+      radius: 9,
       color: '#ffffff',
       fillColor: 'var(--success)',
-      weight: 3,
+      weight: 3.5,
       zIndexOffset: 1000
     }).addTo(map);
     state.pathLayers.push(startMarker);
 
     const goalMarker = L.circleMarker([end[0], end[1]], {
-      radius: 8,
+      radius: 9,
       color: '#ffffff',
       fillColor: 'var(--accent-orange)',
-      weight: 3,
+      weight: 3.5,
       zIndexOffset: 1000
     }).addTo(map);
     state.pathLayers.push(goalMarker);
@@ -2302,6 +2341,10 @@ function showSingleResult(data) {
     <div class="stat-box">
       <div class="stat-value">${data.explored_count}</div>
       <div class="stat-label">Explored</div>
+    </div>
+    <div class="stat-box">
+      <div class="stat-value" style="color: var(--accent); font-size:14px; font-weight:700;">${data.execution_time_ms ? data.execution_time_ms.toFixed(3) + ' ms' : '–'}</div>
+      <div class="stat-label">Speed</div>
     </div>
   `;
 
@@ -2347,7 +2390,7 @@ function showCompareResult(compareData, metricsData) {
   const metricsMap = Object.fromEntries((metricsData.metrics || []).map(m => [m.algorithm_key, m]));
   const maxExplored = Math.max(...(metricsData.metrics || []).map(m => m.explored_count || 0));
   const maxTime = Math.max(...(metricsData.metrics || []).map(m => m.execution_time_ms || 0));
-  const maxCost = Math.max(...(metricsData.metrics || []).map(m => m.cost || 0));
+  const maxCost = Math.max(...(compareData.results || []).map(r => r.cost || 0));
 
   const ORDER = ['bfs', 'ucs', 'greedy', 'astar'];
   
@@ -2364,40 +2407,47 @@ function showCompareResult(compareData, metricsData) {
     const costPct = maxCost > 0 ? ((r.cost || 0) / maxCost * 100) : 0;
 
     const row = document.createElement('div');
-    row.className = `compare-algo-row ${isOpt ? 'is-optimal' : ''} ${state.activeComparePath === key ? 'active-compare' : ''}`;
+    row.className = `compare-algo-row ${state.activeComparePath === key ? 'active-compare' : ''}`;
     row.id = `compare-row-${key}`;
 
     row.innerHTML = `
-      <div class="compare-row-top">
-        <div class="compare-algo-name" style="color:${color}">${ALGO_LABELS[key]} — ${r.algorithm}</div>
-        <span class="compare-badge ${isOpt ? 'badge-optimal' : 'badge-subopt'}">${isOpt ? 'Optimal' : 'Sub-optimal'}</span>
-      </div>
-      <div class="compare-metrics">
-        <div class="cm-item">
-          <div class="cm-val" style="color:${color}">${r.found ? r.cost.toFixed(2) : '–'}</div>
-          <div class="cm-lbl">km</div>
-          <div class="bar-wrap"><div class="bar-fill" style="width:${costPct}%; background:${color}"></div></div>
-        </div>
-        <div class="cm-item">
-          <div class="cm-val">${r.path_length || '–'}</div>
-          <div class="cm-lbl">Stops</div>
-        </div>
-        <div class="cm-item">
-          <div class="cm-val">${m.explored_count || 0}</div>
-          <div class="cm-lbl">Explored</div>
-          <div class="bar-wrap"><div class="bar-fill" style="width:${exploredPct}%; background:${color}"></div></div>
-        </div>
-        <div class="cm-item">
-          <div class="cm-val">${m.execution_time_ms ? m.execution_time_ms.toFixed(2) : '–'}</div>
-          <div class="cm-lbl">ms</div>
-          <div class="bar-wrap"><div class="bar-fill" style="width:${timePct}%; background:${color}"></div></div>
-        </div>
+      <div class="compare-row-top" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+        <div class="compare-algo-name" style="font-weight:700; font-size:12px; color:var(--text-primary);">${ALGO_LABELS[key]} — ${r.algorithm}</div>
       </div>
       
-      <div class="compare-advanced-metrics">
-        <span>Efficiency: <b>${m.efficiency_ratio ? (m.efficiency_ratio * 100).toFixed(1) : 0}%</b></span>
-        <span>Coverage: <b>${m.exploration_rate || 0}%</b> nodes</span>
-        <span>Overhead: <b style="color:${m.cost_overhead_pct === 0 ? 'var(--success)' : 'var(--warning)'}">${m.cost_overhead_pct === 0 ? 'Optimal' : '+' + m.cost_overhead_pct + '%'}</b></span>
+      <div class="compare-visual-metrics" style="display:flex; flex-direction:column; gap:6px;">
+        <!-- Metric 1: Execution Time (Speed) -->
+        <div class="compare-metric-group">
+          <div style="display:flex; justify-content:space-between; font-size:10px; font-weight:600; color:var(--text-secondary); margin-bottom:2px;">
+            <span>Thời gian chạy (Speed)</span>
+            <span style="font-family:var(--font-mono); color:var(--accent); font-weight:700;">⚡ ${m.execution_time_ms ? m.execution_time_ms.toFixed(3) + ' ms' : '–'}</span>
+          </div>
+          <div class="bar-wrap" style="height:4px; background:rgba(0,0,0,0.03); border-radius:2px; overflow:hidden;">
+            <div class="bar-fill" style="width:${timePct}%; height:100%; background:${color}; border-radius:2px;"></div>
+          </div>
+        </div>
+
+        <!-- Metric 2: Distance (km) -->
+        <div class="compare-metric-group">
+          <div style="display:flex; justify-content:space-between; font-size:10px; font-weight:600; color:var(--text-secondary); margin-bottom:2px;">
+            <span>Quãng đường (Stops)</span>
+            <span style="font-family:var(--font-mono); color:var(--text-primary); font-weight:700;">${r.found ? r.cost.toFixed(2) + ' km (' + r.path_length + ' ga)' : 'Không tìm thấy'}</span>
+          </div>
+          <div class="bar-wrap" style="height:4px; background:rgba(0,0,0,0.03); border-radius:2px; overflow:hidden;">
+            <div class="bar-fill" style="width:${costPct}%; height:100%; background:${color}; border-radius:2px;"></div>
+          </div>
+        </div>
+        
+        <!-- Metric 3: Explored Nodes -->
+        <div class="compare-metric-group">
+          <div style="display:flex; justify-content:space-between; font-size:10px; font-weight:600; color:var(--text-secondary); margin-bottom:2px;">
+            <span>Số ga đã duyệt (Explored)</span>
+            <span style="font-family:var(--font-mono); color:var(--text-primary); font-weight:700;">${m.explored_count || 0} ga</span>
+          </div>
+          <div class="bar-wrap" style="height:4px; background:rgba(0,0,0,0.03); border-radius:2px; overflow:hidden;">
+            <div class="bar-fill" style="width:${exploredPct}%; height:100%; background:${color}; border-radius:2px;"></div>
+          </div>
+        </div>
       </div>
     `;
 
@@ -2407,7 +2457,7 @@ function showCompareResult(compareData, metricsData) {
       document.querySelectorAll('.compare-algo-row').forEach(el => el.classList.remove('active-compare'));
       row.classList.add('active-compare');
 
-      drawPathOnMap(r.path_segments, r.path_coords, key);
+      drawPathOnMap(r.path_segments, r.path_coords, key, r.explored_coords);
       state.activeComparePath = key;
       
       document.querySelectorAll('.cpt-btn').forEach(b => b.classList.toggle('active', b.dataset.algo === key));
@@ -2446,7 +2496,7 @@ function showCompareResult(compareData, metricsData) {
       document.querySelectorAll('.compare-algo-row').forEach(el => el.classList.remove('active-compare'));
       document.getElementById(`compare-row-${key}`).classList.add('active-compare');
 
-      drawPathOnMap(r.path_segments, r.path_coords, key);
+      drawPathOnMap(r.path_segments, r.path_coords, key, r.explored_coords);
       state.activeComparePath = key;
     };
     
