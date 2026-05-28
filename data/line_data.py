@@ -78,3 +78,48 @@ class LineData:
     def get_canto_name(self, station):
         """Return Cantonese name of a station."""
         return self.station_names_canto.get(station, "")
+
+    def get_line_stations_ordered(self):
+        """Return dict: line_name -> [stations in order along the line].
+
+        Builds an adjacency chain from the directed edges stored in
+        ``self.edge_lines``.  For each line we find a terminus (degree-1 node)
+        and walk the chain from there.  Circular / branching lines fall back to
+        returning the node set in arbitrary order.
+        """
+        # Collect undirected edges per line
+        line_edges: dict[str, list[tuple[str, str]]] = {}
+        for (u, v), line in self.edge_lines.items():
+            line_edges.setdefault(line, []).append((u, v))
+
+        result: dict[str, list[str]] = {}
+        for line, edges in line_edges.items():
+            # Build undirected adjacency for this line
+            adj: dict[str, list[str]] = {}
+            for u, v in edges:
+                adj.setdefault(u, []).append(v)
+                adj.setdefault(v, []).append(u)
+
+            # Termini have degree 1
+            endpoints = [n for n, nbrs in adj.items() if len(nbrs) == 1]
+            if not endpoints:
+                # Circular or complex topology — return nodes in arbitrary order
+                result[line] = list(adj.keys())
+                continue
+
+            # Walk from the first terminus to the other
+            start = endpoints[0]
+            visited: list[str] = [start]
+            prev: str | None = None
+            current = start
+            while True:
+                nexts = [n for n in adj.get(current, []) if n != prev]
+                if not nexts:
+                    break
+                nxt = nexts[0]
+                visited.append(nxt)
+                prev = current
+                current = nxt
+
+            result[line] = visited
+        return result

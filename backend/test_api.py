@@ -13,7 +13,7 @@ import urllib.request
 import urllib.error
 import json
 
-BASE = "http://localhost:8000"
+BASE = "http://127.0.0.1:8000"
 passed = 0
 failed = 0
 section = ""

@@ -1,13 +1,16 @@
 """
 Hong Kong MTR Shortest Path Finder — FastAPI Backend
 =====================================================
-API 1: GET  /api/stations        — Danh sách tất cả ga
-API 2: GET  /api/graph           — Toàn bộ đồ thị (nodes + edges)
-API 3: GET  /api/pathfind        — Tìm đường bằng 1 thuật toán
-API 4: GET  /api/compare         — So sánh cả 4 thuật toán
-API 5: POST /api/block           — Khoá một đoạn đường
-API 6: POST /api/unblock         — Mở khóa một đoạn đường
-API 7: GET  /api/blocked         — Xem danh sách đang khoá
+API 1:  GET  /api/stations          — Danh sách tất cả ga
+API 2:  GET  /api/graph             — Toàn bộ đồ thị (nodes + edges)
+API 3:  GET  /api/pathfind          — Tìm đường bằng 1 thuật toán
+API 4:  GET  /api/compare           — So sánh cả 4 thuật toán
+API 5:  POST /api/block             — Khoá một đoạn đường
+API 6:  POST /api/unblock           — Mở khóa một đoạn đường
+API 7:  GET  /api/blocked           — Xem danh sách đang khoá
+API 8:  GET  /api/lines             — Danh sách tuyến + ga theo thứ tự
+API 9:  GET  /api/pathfind/metrics  — So sánh metrics 4 thuật toán (lightweight)
+API 10: GET  /api/station/{name}    — Chi tiết 1 ga
 """
 
 import sys
@@ -18,7 +21,9 @@ import time
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 
-from fastapi import FastAPI, Query, HTTPException, Body
+from fastapi import FastAPI, Query, HTTPException, Body, Path
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -362,6 +367,156 @@ def get_blocked():
         "blocked_edges": [{"station_a": e[0], "station_b": e[1]} for e in blocked],
         "total": len(blocked),
     }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# API 8: GET /api/lines
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@app.get("/api/lines", summary="Danh sách tuyến MTR theo thứ tự ga")
+def get_lines():
+    """
+    Trả về 10 tuyến MTR với danh sách ga theo thứ tự dọc tuyến,
+    màu sắc tuyến. Dùng để vẽ sơ đồ tuyến và legend.
+    """
+    ordered = _line_data.get_line_stations_ordered()
+    lines = []
+    for name, color in _line_data.get_all_lines().items():
+        stations = ordered.get(name, [])
+        lines.append({
+            "name": name,
+            "color": color,
+            "stations": stations,
+            "station_count": len(stations),
+        })
+    return {"lines": lines, "total": len(lines)}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# API 9: GET /api/pathfind/metrics
+# ═══════════════════════════════════════════════════════════════════════════════
+
+TOTAL_STATIONS = 98  # fixed for HK MTR network
+
+@app.get("/api/pathfind/metrics", summary="So sánh metrics 4 thuật toán (lightweight)")
+def pathfind_metrics(
+    start: str = Query(..., description="Tên ga đi"),
+    goal:  str = Query(..., description="Tên ga đến"),
+):
+    """
+    Chạy cả 4 thuật toán và trả về bảng so sánh metrics:
+    - cost (km), path_length, explored_count, execution_time_ms
+    - is_optimal, efficiency_ratio, exploration_rate, cost_overhead
+
+    Không trả về coords/segments để nhẹ hơn /api/compare.
+    """
+    if not _data.has_node(start):
+        raise HTTPException(status_code=404, detail=f"Station '{start}' not found")
+    if not _data.has_node(goal):
+        raise HTTPException(status_code=404, detail=f"Station '{goal}' not found")
+
+    results = {key: _run_algorithm(key, start, goal) for key in ALGORITHMS}
+
+    found_costs = [r["cost"] for r in results.values() if r.get("found") and r.get("cost") is not None]
+    best_cost = min(found_costs) if found_costs else None
+
+    metrics = []
+    for key, r in results.items():
+        cost = r.get("cost")
+        explored = r.get("explored_count", 0)
+        path_len = r.get("path_length", 0)
+
+        # efficiency_ratio: high = found path quickly with few node expansions
+        efficiency = round(path_len / explored, 4) if explored > 0 else None
+        # exploration_rate: % of total MTR nodes expanded
+        expl_rate = round(explored / TOTAL_STATIONS * 100, 2)
+        # cost_overhead: how much longer than optimal (only meaningful if found)
+        overhead = None
+        if cost is not None and best_cost and best_cost > 0:
+            overhead = round((cost - best_cost) / best_cost * 100, 2)
+
+        metrics.append({
+            "algorithm": r["algorithm"],
+            "algorithm_key": key,
+            "found": r.get("found", False),
+            "cost": cost,
+            "path_length": path_len,
+            "explored_count": explored,
+            "execution_time_ms": r.get("execution_time_ms"),
+            "is_optimal": (cost == best_cost) if (r.get("found") and best_cost is not None) else False,
+            "efficiency_ratio": efficiency,
+            "exploration_rate": expl_rate,
+            "cost_overhead_pct": overhead,
+        })
+
+    return {
+        "start": start,
+        "goal": goal,
+        "best_cost": best_cost,
+        "total_stations": TOTAL_STATIONS,
+        "metrics": metrics,
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# API 10: GET /api/stations/{station_name}
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@app.get("/api/station/{station_name}", summary="Chi tiết 1 ga MTR")
+def get_station_detail(
+    station_name: str = Path(..., description="Tên ga, VD: Central")
+):
+    """
+    Trả về thông tin chi tiết một ga:
+    - tọa độ, tên tiếng Trung, tuyến
+    - danh sách ga lân cận (kèm km, tuyến, màu)
+    - danh sách lân cận đang bị chặn
+    """
+    if not _data.has_node(station_name):
+        raise HTTPException(status_code=404, detail=f"Station '{station_name}' not found")
+
+    coord = _data.get_coord(station_name)
+    all_raw_neighbors = _data.graph.get(station_name, [])  # all, including blocked
+    active_neighbor_names = {n for n, _ in _data.get_neighbors(station_name)}
+
+    neighbors = []
+    blocked_neighbors = []
+    for nbr_name, cost in all_raw_neighbors:
+        entry = {
+            "name": nbr_name,
+            "name_canto": _line_data.get_canto_name(nbr_name),
+            "cost_km": round(cost, 4),
+            "line": _line_data.get_edge_line(station_name, nbr_name),
+            "color": _line_data.get_edge_color(station_name, nbr_name),
+        }
+        if nbr_name in active_neighbor_names:
+            neighbors.append(entry)
+        else:
+            blocked_neighbors.append(entry)
+
+    return {
+        "name": station_name,
+        "name_canto": _line_data.get_canto_name(station_name),
+        "lat": coord[0] if coord else None,
+        "lng": coord[1] if coord else None,
+        "lines": _line_data.get_station_lines(station_name),
+        "neighbors": neighbors,
+        "neighbor_count": len(neighbors),
+        "blocked_neighbors": blocked_neighbors,
+    }
+
+
+# ─── Serve frontend ───────────────────────────────────────────────────────────
+FRONTEND_DIR = os.path.join(ROOT, "frontend")
+
+@app.get("/", response_class=HTMLResponse)
+def serve_index():
+    """Serve the frontend app."""
+    index = os.path.join(FRONTEND_DIR, "index.html")
+    if os.path.exists(index):
+        with open(index, "r", encoding="utf-8") as f:
+            return f.read()
+    return HTMLResponse("<h1>Frontend not found. Place index.html in /frontend/</h1>", status_code=404)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
