@@ -1,0 +1,2512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hong Kong MTR Pathfinder — Clean Visualizer</title>
+<meta name="description" content="Clean and high-contrast Hong Kong MTR pathfinding algorithm dashboard and real-time transit visualizer.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- Inter Font for extremely clean typography -->
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Fira+Code:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+/* ── Design Tokens & Custom Variables ───────────────────────────── */
+:root {
+  /* Fonts - Clean Inter */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: 'Fira Code', 'SFMono-Regular', Consolas, Menlo, monospace;
+
+  /* Spacing */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  
+  /* Corners */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+
+  /* Flat Shadows - extremely subtle to avoid pop/elevation */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 4px 12px rgba(0, 0, 0, 0.05);
+
+  /* Animation times */
+  --transition: 150ms ease;
+
+  /* Clean Light Theme (Default) */
+  --bg-base:      #f3f4f6;
+  --bg-surface:   #ffffff;
+  --bg-elevated:  #fafbfc;
+  --bg-card:      #ffffff;
+  --border:       #e5e7eb;
+  --border-hi:    #d1d5db;
+  --text-primary:   #111827;
+  --text-secondary: #4b5563;
+  --text-muted:     #9ca3af;
+  
+  --accent:         #2563eb; /* Transit Blue */
+  --accent-hover:   #1d4ed8;
+  --accent-glow:    rgba(37, 99, 235, 0.1);
+  --accent-orange:  #ea580c;
+  
+  --success:     #10b981;
+  --warning:     #f59e0b;
+  --danger:      #ef4444;
+  --ring:        #2563eb;
+}
+
+/* Dark Theme Tokens */
+body.dark-theme {
+  --bg-base:      #0b0f19;
+  --bg-surface:   #121826;
+  --bg-elevated:  #182032;
+  --bg-card:      #1e293b;
+  --border:       rgba(255, 255, 255, 0.08);
+  --border-hi:    rgba(255, 255, 255, 0.16);
+  --text-primary:   #f3f4f6;
+  --text-secondary: #9ca3af;
+  --text-muted:     #6b7280;
+  --accent-glow:    rgba(37, 99, 235, 0.2);
+  
+  --shadow-sm: 0 1px 2px rgba(0,0,0,0.2);
+  --shadow-md: 0 2px 6px rgba(0,0,0,0.3);
+  --shadow-lg: 0 8px 24px rgba(0,0,0,0.4);
+}
+
+/* ── Reset & Core Styles ────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: var(--font-sans);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  height: 100vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: background var(--transition), color var(--transition);
+}
+
+/* Scrollbar customizations */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: var(--radius-sm);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-hi);
+}
+
+/* ── Inline SVG icon setup ──────────────────────────────────────── */
+.icon {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2px;
+  stroke: currentColor;
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+/* ── Top Bar ────────────────────────────────────────────────────── */
+#topbar {
+  height: 56px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-md);
+  gap: var(--space-md);
+  flex-shrink: 0;
+  z-index: 100;
+  transition: background var(--transition), border-color var(--transition);
+}
+.topbar-logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.topbar-title {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+.topbar-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-left: 4px;
+}
+.topbar-spacer { flex: 1; }
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.topbar-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  background: var(--bg-elevated);
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+.status-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+/* Flat Theme Toggle Button */
+.theme-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  padding: 7px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition);
+}
+.theme-btn:hover {
+  background: var(--border);
+  color: var(--text-primary);
+}
+.theme-btn .moon-icon { display: block; }
+.theme-btn .sun-icon { display: none; }
+body.dark-theme .theme-btn .moon-icon { display: none; }
+body.dark-theme .theme-btn .sun-icon { display: block; }
+
+/* ── Layout ─────────────────────────────────────────────────────── */
+#app {
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+/* ── Sidebar (Control Panel) ────────────────────────────────────── */
+#sidebar {
+  width: 390px;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 10;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+/* Flat Sidebar Tabs */
+.sidebar-tabs {
+  display: flex;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  padding: 4px;
+  gap: 2px;
+}
+.tab-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px var(--space-xs);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+.tab-btn:hover {
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.03);
+}
+body.dark-theme .tab-btn:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+.tab-btn.active {
+  color: #ffffff;
+  background: var(--accent);
+}
+.tab-btn.active .icon {
+  stroke: #ffffff;
+}
+
+/* Scrollable Sidebar Content */
+#sidebar-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-md);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.tab-content {
+  display: none;
+}
+.tab-content.active {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/* ── Flat Card Styles ───────────────────────────────────────────── */
+.card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-md);
+}
+.card-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: var(--space-md);
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+.card-title .icon {
+  color: var(--accent);
+}
+
+/* ── Station Selector & Chips ────────────────────────────────────── */
+.station-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+}
+.input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.input-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.input-wrap {
+  position: relative;
+}
+.station-input {
+  width: 100%;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px 8px 34px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--text-primary);
+  transition: all var(--transition);
+  outline: none;
+  cursor: pointer;
+}
+.station-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-glow);
+}
+.station-input::placeholder { color: var(--text-muted); }
+.input-wrap .input-icon {
+  position: absolute;
+  left: 11px;
+  top: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+.input-wrap .clear-btn {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 50%;
+  display: none;
+  align-items: center;
+  justify-content: center;
+}
+.input-wrap .clear-btn:hover {
+  background: var(--border);
+  color: var(--text-primary);
+}
+
+/* Quick selection chips */
+.quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+.chip {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 3px 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  border-radius: 99px;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+.chip:hover {
+  background: var(--border);
+  color: var(--text-primary);
+  border-color: var(--border-hi);
+}
+.chip:active {
+  transform: scale(0.97);
+}
+
+/* Swap button container - completely flat */
+.swap-btn-container {
+  display: flex;
+  justify-content: center;
+  margin: -4px 0;
+  position: relative;
+  z-index: 5;
+}
+.swap-btn {
+  width: 28px; height: 28px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all var(--transition);
+}
+.swap-btn:hover {
+  border-color: var(--border-hi);
+  color: var(--accent);
+}
+
+/* Clean Flat Dropdown */
+.dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0; right: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--radius-sm);
+  max-height: 200px;
+  overflow-y: auto;
+  z-index: 1000;
+  box-shadow: var(--shadow-md);
+  display: none;
+}
+.dropdown.open { display: block; }
+.dropdown-item {
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  transition: background var(--transition);
+}
+.dropdown-item:last-child { border-bottom: none; }
+.dropdown-item:hover { background: rgba(0,0,0,0.03); }
+body.dark-theme .dropdown-item:hover { background: rgba(255,255,255,0.04); }
+.dropdown-item .di-name { font-weight: 600; color: var(--text-primary); }
+.dropdown-item .di-canto { font-size: 11px; color: var(--text-muted); margin-left: 6px; flex: 1; }
+.dropdown-item .di-lines {
+  display: flex;
+  gap: 3px;
+}
+.line-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* ── Algorithm Selection ────────────────────────────────────────── */
+.mode-toggle {
+  display: flex;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  margin-bottom: 10px;
+}
+.mode-btn {
+  flex: 1;
+  padding: 6px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: all var(--transition);
+  text-align: center;
+}
+.mode-btn.active {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.algo-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.algo-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  cursor: pointer;
+  transition: all var(--transition);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.algo-card:hover {
+  border-color: var(--border-hi);
+}
+.algo-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-glow);
+}
+.algo-card.compare-mode.selected {
+  border-color: #8b5cf6;
+  background: rgba(139, 92, 246, 0.05);
+}
+.algo-abbr {
+  font-size: 16px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--accent);
+  line-height: 1;
+}
+.algo-card.compare-mode.selected .algo-abbr {
+  color: #8b5cf6;
+}
+.algo-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.algo-tag {
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 1px 4px;
+  border-radius: 3px;
+  width: fit-content;
+}
+.algo-optimal { background: rgba(16, 185, 129, 0.12); color: var(--success); }
+.algo-approx  { background: rgba(245, 158, 11, 0.12); color: var(--warning); }
+.algo-subopt  { background: rgba(239, 68, 68, 0.08);  color: var(--danger); }
+
+/* ── Find Path Button ───────────────────────────────────────────── */
+.find-btn {
+  width: 100%;
+  padding: 10px;
+  background: var(--accent);
+  border: none;
+  border-radius: var(--radius-sm);
+  color: #ffffff;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all var(--transition);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.find-btn:hover {
+  background: var(--accent-hover);
+}
+.find-btn:disabled {
+  background: var(--border);
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+.find-btn .spinner {
+  width: 14px; height: 14px;
+  border: 2px solid rgba(255,255,255,0.3);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+  display: none;
+}
+.find-btn.loading .spinner { display: block; }
+.find-btn.loading .icon { display: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── Single Result Panel ────────────────────────────────────────── */
+#results-section { display: none; }
+.result-header-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.result-algo-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--accent-glow);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+}
+.result-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.stat-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 4px;
+  text-align: center;
+}
+.stat-value {
+  font-size: 15px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+.stat-label {
+  font-size: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin-top: 2px;
+  font-weight: 700;
+}
+.stat-box.optimal .stat-value { color: var(--success); }
+
+/* Path step itinerary list */
+.path-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+.path-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  cursor: pointer;
+}
+.path-step:hover { background: rgba(0,0,0,0.02); }
+body.dark-theme .path-step:hover { background: rgba(255,255,255,0.03); }
+.path-step:last-child { border-bottom: none; }
+.path-step-num {
+  width: 18px; height: 18px;
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+}
+.path-step-name { flex: 1; font-weight: 600; color: var(--text-primary); }
+.path-step-canto { color: var(--text-muted); font-size: 11px; font-weight: 500; }
+.path-arrow {
+  display: flex;
+  align-items: center;
+  padding: 2px 12px;
+  background: rgba(0,0,0,0.01);
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.path-arrow-line {
+  height: 2px;
+  flex: 1;
+  border-radius: 1px;
+}
+.path-arrow-dist {
+  font-size: 9px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+/* ── Compare Result Panel ────────────────────────────────────────── */
+#compare-section { display: none; }
+.compare-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.compare-algo-row {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+  cursor: pointer;
+  transition: all var(--transition);
+  position: relative;
+}
+.compare-algo-row:hover {
+  border-color: var(--border-hi);
+}
+.compare-algo-row.active-compare {
+  border-color: var(--accent);
+}
+.compare-algo-row.is-optimal {
+  background: rgba(16, 185, 129, 0.01);
+}
+.compare-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.compare-algo-name {
+  font-size: 12px;
+  font-weight: 700;
+}
+.compare-badge {
+  font-size: 8px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.badge-optimal {
+  background: rgba(16,185,129,0.12);
+  color: var(--success);
+  border: 1px solid rgba(16,185,129,0.2);
+}
+.badge-subopt {
+  background: rgba(245,158,11,0.12);
+  color: var(--warning);
+  border: 1px solid rgba(245,158,11,0.2);
+}
+.compare-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.cm-item {
+  text-align: center;
+}
+.cm-val {
+  font-size: 13px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+.cm-lbl {
+  font-size: 8px;
+  color: var(--text-muted);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-top: 1px;
+}
+.bar-wrap {
+  height: 3px;
+  background: var(--border);
+  border-radius: 1px;
+  margin-top: 4px;
+  overflow: hidden;
+}
+.bar-fill {
+  height: 100%;
+  border-radius: 1px;
+  transition: width 0.6s ease;
+}
+.compare-advanced-metrics {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+/* Compare tabs */
+.compare-path-tabs {
+  display: flex;
+  gap: 3px;
+  margin-top: 10px;
+}
+.cpt-btn {
+  flex: 1;
+  padding: 5px;
+  font-size: 9px;
+  font-weight: 700;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all var(--transition);
+  text-align: center;
+  font-family: var(--font-mono);
+}
+
+/* ── Maintenance Tab Panel ───────────────────────────────────────── */
+.maintenance-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.reset-all-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  transition: all var(--transition);
+}
+.reset-all-btn:hover {
+  background: var(--danger);
+  color: #fff;
+  border-color: var(--danger);
+}
+.blocked-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.blocked-item {
+  background: var(--bg-card);
+  border: 1px solid rgba(239,68,68,0.15);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.blocked-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.blocked-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.blocked-sub {
+  font-size: 9px;
+  color: var(--text-muted);
+}
+.unblock-btn {
+  background: rgba(239,68,68,0.06);
+  border: 1px solid rgba(239,68,68,0.15);
+  color: var(--danger);
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+.unblock-btn:hover {
+  background: var(--danger);
+  color: #ffffff;
+  border-color: var(--danger);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-lg) 0;
+  color: var(--text-muted);
+  gap: 8px;
+  text-align: center;
+}
+.empty-state .icon {
+  width: 24px; height: 24px;
+  opacity: 0.4;
+}
+.empty-state p {
+  font-size: 12px;
+}
+
+/* ── MTR Lines Tab Panel ─────────────────────────────────────────── */
+.line-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.legend-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  transition: all var(--transition);
+}
+.legend-row:hover {
+  border-color: var(--border-hi);
+}
+.legend-color {
+  width: 28px; height: 5px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.legend-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  flex: 1;
+}
+.legend-count {
+  font-size: 10px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  background: var(--bg-elevated);
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  font-weight: 600;
+}
+
+/* ── Map Panel ──────────────────────────────────────────────────── */
+#map-panel {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+}
+#map {
+  width: 100%;
+  height: 100%;
+  background: var(--bg-base);
+}
+
+/* Map overlays */
+.map-overlay {
+  position: absolute;
+  z-index: 500;
+  pointer-events: none;
+}
+#map-info-box {
+  bottom: 16px;
+  left: 16px;
+  pointer-events: auto;
+}
+.info-box {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  min-width: 200px;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+body.dark-theme .info-box {
+  background: rgba(18, 24, 38, 0.9);
+}
+.info-box-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.info-box strong { color: var(--text-primary); }
+
+/* Styled Station Tooltip */
+.station-tooltip {
+  background: var(--bg-card) !important;
+  border: 1px solid var(--border-hi) !important;
+  color: var(--text-primary) !important;
+  font-family: var(--font-sans) !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  border-radius: 3px !important;
+  box-shadow: var(--shadow-sm) !important;
+  padding: 3px 6px !important;
+}
+
+/* Popup styling */
+.leaflet-popup-content-wrapper {
+  background: var(--bg-card) !important;
+  backdrop-filter: blur(8px) !important;
+  border: 1px solid var(--border-hi) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-md) !important;
+  color: var(--text-primary) !important;
+  padding: 4px !important;
+}
+.leaflet-popup-tip { background: var(--bg-card) !important; }
+.popup-container {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 180px;
+}
+.popup-header {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+}
+.popup-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.popup-canto {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+  margin-top: 1px;
+}
+.popup-lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 3px;
+}
+.popup-line-tag {
+  font-size: 8px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  color: #fff;
+}
+.popup-nbrs {
+  font-size: 10px;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+.popup-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+.popup-btn {
+  width: 100%;
+  padding: 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.popup-btn.btn-from {
+  background: var(--success);
+}
+.popup-btn.btn-to {
+  background: var(--accent-orange);
+}
+
+/* Edge Popup */
+.edge-popup-container {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 160px;
+}
+.edge-popup-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.edge-popup-sub {
+  font-size: 9px;
+  color: var(--text-muted);
+}
+.edge-popup-btn {
+  width: 100%;
+  padding: 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+.edge-popup-btn.btn-block {
+  background: var(--danger);
+}
+.edge-popup-btn.btn-unblock {
+  background: var(--success);
+}
+
+/* Zoom controls customization */
+.leaflet-control-zoom {
+  border: 1px solid var(--border) !important;
+  box-shadow: var(--shadow-md) !important;
+  border-radius: var(--radius-sm) !important;
+  overflow: hidden;
+}
+.leaflet-control-zoom a {
+  background: var(--bg-card) !important;
+  color: var(--text-primary) !important;
+  border-bottom: 1px solid var(--border) !important;
+  width: 28px !important;
+  height: 28px !important;
+  line-height: 28px !important;
+  font-size: 14px !important;
+}
+.leaflet-control-zoom a:hover {
+  background: var(--border) !important;
+}
+
+/* ── Moving Pulse Polyline Animation ───────────────────────────── */
+@keyframes flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+.path-line-active {
+  stroke-dasharray: 8, 8;
+  animation: flow 1.2s linear infinite;
+}
+.line-highlight-active {
+  stroke-dasharray: 12, 6;
+  animation: flow 1s linear infinite;
+}
+
+/* ── Toast Container ────────────────────────────────────────────── */
+#toast-container {
+  position: fixed;
+  top: 72px;
+  right: 20px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+.toast {
+  background: var(--bg-card);
+  border: 1px solid var(--border-hi);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--text-primary);
+  box-shadow: var(--shadow-lg);
+  animation: slide-in 0.2s ease, fade-out 0.2s ease 2.8s forwards;
+  max-width: 280px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+.toast.error { border-color: rgba(239,68,68,0.3); color: var(--danger); }
+.toast.success { border-color: rgba(16,185,129,0.3); color: var(--success); }
+@keyframes slide-in {
+  from { opacity: 0; transform: translateY(-5px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes fade-out {
+  to { opacity: 0; transform: translateY(-5px); }
+}
+
+/* ── Responsive Styling ─────────────────────────────────────────── */
+@media (max-width: 960px) {
+  #sidebar { width: 330px; }
+}
+@media (max-width: 720px) {
+  #app { flex-direction: column; }
+  #sidebar {
+    width: 100%;
+    height: 50vh;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  #map-panel { height: 50vh; }
+  #toast-container { top: 16px; }
+}
+</style>
+</head>
+<body>
+
+<!-- TOP BAR -->
+<header id="topbar">
+  <div class="topbar-logo">
+    <svg width="28" height="28" viewBox="0 0 32 32" fill="none">
+      <circle cx="16" cy="16" r="14" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+      <circle cx="16" cy="16" r="6" fill="#2563eb"/>
+      <line x1="16" y1="2" x2="16" y2="10" stroke="#2563eb" stroke-width="2"/>
+      <line x1="16" y1="22" x2="16" y2="30" stroke="#2563eb" stroke-width="2"/>
+      <line x1="2" y1="16" x2="10" y2="16" stroke="#2563eb" stroke-width="2"/>
+      <line x1="22" y1="16" x2="30" y2="16" stroke="#2563eb" stroke-width="2"/>
+    </svg>
+    <div>
+      <span class="topbar-title">HK MTR Pathfinder</span>
+      <span class="topbar-sub">Visualizer</span>
+    </div>
+  </div>
+  
+  <div class="topbar-spacer"></div>
+  
+  <div class="topbar-actions">
+    <div class="topbar-status">
+      <div class="status-dot" id="status-dot"></div>
+      <span id="status-text">Connecting...</span>
+    </div>
+    
+    <button class="theme-btn" id="theme-btn" onclick="toggleTheme()" title="Switch Light/Dark mode">
+      <svg class="icon sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+      <svg class="icon moon-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+    </button>
+  </div>
+</header>
+
+<!-- MAIN APP CONTAINER -->
+<div id="app">
+
+  <!-- SIDEBAR PANELS -->
+  <aside id="sidebar">
+    <div class="sidebar-tabs">
+      <button class="tab-btn active" id="btn-tab-planner" onclick="switchTab('planner')">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="19" r="3"></circle><circle cx="18" cy="5" r="3"></circle><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"></path></svg>
+        Planner
+      </button>
+      <button class="tab-btn" id="btn-tab-maintenance" onclick="switchTab('maintenance')">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
+        Maintenance
+      </button>
+      <button class="tab-btn" id="btn-tab-lines" onclick="switchTab('lines')">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polygon points="2 17 12 22 22 17"></polygon><polygon points="2 12 12 17 22 12"></polygon></svg>
+        Lines
+      </button>
+    </div>
+
+    <div id="sidebar-content">
+
+      <!-- TAB 1: ROUTE PLANNER -->
+      <div class="tab-content active" id="tab-planner">
+        
+        <!-- Station Search Card -->
+        <div class="card">
+          <div class="card-title">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
+            Station Selection
+          </div>
+          
+          <div class="station-inputs">
+            <div class="input-group">
+              <div class="input-label">From</div>
+              <div class="input-wrap">
+                <svg class="input-icon icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="3"></circle></svg>
+                <input id="start-input" class="station-input" type="text" placeholder="Search departure station..." autocomplete="off">
+                <button class="clear-btn" id="start-clear" onclick="clearSearch('start')">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+                <div id="start-dropdown" class="dropdown"></div>
+              </div>
+              <!-- Departure Quick Chips -->
+              <div class="quick-chips">
+                <span class="chip" onclick="setQuickStation('Central', 'from')">Central</span>
+                <span class="chip" onclick="setQuickStation('Mong Kok', 'from')">Mong Kok</span>
+                <span class="chip" onclick="setQuickStation('Tsim Sha Tsui', 'from')">Tsim Sha Tsui</span>
+                <span class="chip" onclick="setQuickStation('Lo Wu', 'from')">Lo Wu</span>
+                <span class="chip" onclick="setQuickStation('Airport', 'from')">Airport</span>
+              </div>
+            </div>
+            
+            <div class="swap-btn-container">
+              <button class="swap-btn" id="swap-btn" title="Swap stations">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M7 16V4m0 0L3 8m4-4 4 4"/><path d="M17 8v12m0 0 4-4m-4 4-4-4"/></svg>
+              </button>
+            </div>
+            
+            <div class="input-group">
+              <div class="input-label">To</div>
+              <div class="input-wrap">
+                <svg class="input-icon icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
+                <input id="goal-input" class="station-input" type="text" placeholder="Search destination station..." autocomplete="off">
+                <button class="clear-btn" id="goal-clear" onclick="clearSearch('goal')">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+                <div id="goal-dropdown" class="dropdown"></div>
+              </div>
+              <!-- Destination Quick Chips -->
+              <div class="quick-chips">
+                <span class="chip" onclick="setQuickStation('Tung Chung', 'to')">Tung Chung</span>
+                <span class="chip" onclick="setQuickStation('Hung Hom', 'to')">Hung Hom</span>
+                <span class="chip" onclick="setQuickStation('Admiralty', 'to')">Admiralty</span>
+                <span class="chip" onclick="setQuickStation('Causeway Bay', 'to')">Causeway Bay</span>
+                <span class="chip" onclick="setQuickStation('Airport', 'to')">Airport</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Algorithm Config Card -->
+        <div class="card">
+          <div class="card-title">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+            Routing Algorithm
+          </div>
+          
+          <div class="mode-toggle">
+            <button class="mode-btn active" id="mode-single" onclick="setMode('single')">Single Algo</button>
+            <button class="mode-btn" id="mode-compare" onclick="setMode('compare')">Compare All</button>
+          </div>
+          
+          <div class="algo-grid" id="algo-grid">
+            <div class="algo-card selected" data-algo="bfs" onclick="selectAlgo('bfs', this)">
+              <div class="algo-abbr">BFS</div>
+              <div class="algo-name">Breadth-First</div>
+              <div class="algo-tag algo-subopt">Min Hops</div>
+            </div>
+            <div class="algo-card" data-algo="ucs" onclick="selectAlgo('ucs', this)">
+              <div class="algo-abbr">UCS</div>
+              <div class="algo-name">Uniform Cost</div>
+              <div class="algo-tag algo-optimal">Optimal ✓</div>
+            </div>
+            <div class="algo-card" data-algo="greedy" onclick="selectAlgo('greedy', this)">
+              <div class="algo-abbr">GBS</div>
+              <div class="algo-name">Greedy Best</div>
+              <div class="algo-tag algo-approx">Heuristic</div>
+            </div>
+            <div class="algo-card" data-algo="astar" onclick="selectAlgo('astar', this)">
+              <div class="algo-abbr">A*</div>
+              <div class="algo-name">A* Search</div>
+              <div class="algo-tag algo-optimal">Optimal ✓</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Action Find Button -->
+        <button class="find-btn" id="find-btn" onclick="findPath()">
+          <div class="spinner"></div>
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+          <span class="btn-text">Calculate Route</span>
+        </button>
+
+        <!-- Result Panel (Single Mode) -->
+        <div class="card" id="results-section">
+          <div class="result-header-wrap">
+            <div class="card-title" style="margin-bottom:0; border-bottom:none; padding-bottom:0;">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              Itinerary Details
+            </div>
+            <span class="result-algo-badge" id="result-algo-badge">–</span>
+          </div>
+          <div class="result-stats" id="result-stats"></div>
+          <div class="path-list" id="path-list"></div>
+        </div>
+
+        <!-- Comparison Panel (Compare Mode) -->
+        <div class="card" id="compare-section">
+          <div class="card-title">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
+            Algorithm Evaluation
+          </div>
+          <div class="compare-grid" id="compare-grid"></div>
+          <div class="compare-path-tabs" id="compare-tabs"></div>
+        </div>
+
+      </div><!-- /tab-planner -->
+
+      <!-- TAB 2: SYSTEM MAINTENANCE -->
+      <div class="tab-content" id="tab-maintenance">
+        <div class="card">
+          <div class="maintenance-header">
+            <div class="card-title" style="margin-bottom: 0; border-bottom: none; padding-bottom:0;">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+              Track Blockages
+            </div>
+            <button class="reset-all-btn" id="reset-all-btn" onclick="unblockAllEdges()" style="display:none;">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><polyline points="3 3 3 8 8 8"></polyline></svg>
+              Reset Graph
+            </button>
+          </div>
+          <p style="font-size: 11px; color: var(--text-secondary); margin-bottom: 12px; line-height: 1.4;">
+            Khoá các cạnh của đồ thị để mô phỏng sự cố bảo trì. Các thuật toán tìm đường sẽ tự động tính toán lộ trình vòng tránh các đoạn bị khoá. <b>Click trực tiếp vào đường nối trên bản đồ để khoá/mở đoạn nhanh.</b>
+          </p>
+          <div class="blocked-list" id="blocked-list"></div>
+        </div>
+      </div><!-- /tab-maintenance -->
+
+      <!-- TAB 3: SYSTEM LINES -->
+      <div class="tab-content" id="tab-lines">
+        <div class="card">
+          <div class="card-title">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polygon points="2 17 12 22 22 17"></polygon><polygon points="2 12 12 17 22 12"></polygon></svg>
+            MTR Network Lines
+          </div>
+          <p style="font-size:11px; color: var(--text-secondary); margin-bottom: 12px; line-height:1.4;">
+            Click vào bất kỳ tuyến nào bên dưới để <b>làm nổi bật (glow/pulse highlight)</b> toàn bộ tuyến tàu đó trên bản đồ gốc MTR.
+          </p>
+          <div class="line-legend" id="line-legend"></div>
+        </div>
+      </div><!-- /tab-lines -->
+
+    </div><!-- /sidebar-content -->
+  </aside>
+
+  <!-- LEAFLET MAP PANEL -->
+  <div id="map-panel">
+    <div id="map"></div>
+    <div class="map-overlay" id="map-info-box">
+      <div class="info-box" id="map-info">
+        <svg class="icon info-box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+        <span>
+          <strong>Click a station</strong> on the map to see details, or search routes to begin.
+        </span>
+      </div>
+    </div>
+  </div>
+
+</div><!-- /app -->
+
+<!-- Toast notifications wrapper -->
+<div id="toast-container"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════
+// Configuration & Global State
+// ═══════════════════════════════════════════════════════════════════
+const API = 'http://127.0.0.1:8000';
+const COMPARE_COLORS = { bfs: '#ea580c', ucs: '#10b981', greedy: '#8b5cf6', astar: '#2563eb' };
+const ALGO_LABELS = { bfs: 'BFS', ucs: 'UCS', greedy: 'GBS', astar: 'A*' };
+
+let state = {
+  mode: 'single', // 'single' | 'compare'
+  selectedAlgo: 'bfs',
+  startStation: null,
+  goalStation: null,
+  stations: [],
+  stationMap: {},
+  graphEdges: [],
+  lineData: [],
+  blockedEdges: [],
+  pathLayers: [], // Path line overlays
+  networkLayers: [], // Base network edge lines
+  markers: {}, // Station L.circleMarker mapping
+  activeComparePath: null,
+  highlightTimeout: null
+};
+
+// ═══════════════════════════════════════════════════════════════════
+// Map Setup & Theme Control
+// ═══════════════════════════════════════════════════════════════════
+const map = L.map('map', { 
+  zoomControl: true, 
+  attributionControl: false,
+  minZoom: 11,
+  maxZoom: 15
+}).setView([22.335, 114.17], 12);
+
+let tileLayer;
+function updateMapTiles(isLight) {
+  if (tileLayer) {
+    map.removeLayer(tileLayer);
+  }
+  const url = isLight 
+    ? 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png'
+    : 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+  
+  tileLayer = L.tileLayer(url, {
+    maxZoom: 19,
+    attribution: '© CartoDB'
+  }).addTo(map);
+}
+
+// Check stored theme or default to light (màu trắng)
+const savedTheme = localStorage.getItem('theme') || 'light';
+if (savedTheme === 'dark') {
+  document.body.classList.add('dark-theme');
+  updateMapTiles(false);
+} else {
+  updateMapTiles(true);
+}
+
+function toggleTheme() {
+  const isDark = document.body.classList.toggle('dark-theme');
+  localStorage.setItem('theme', isDark ? 'dark' : 'light');
+  updateMapTiles(!isDark);
+  toast(`Switched to ${isDark ? 'Dark' : 'Light'} theme`, 'success');
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// Utility Functions
+// ═══════════════════════════════════════════════════════════════════
+function toast(msg, type = 'success') {
+  const container = document.getElementById('toast-container');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  
+  const iconMarkup = type === 'success'
+    ? `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>`
+    : `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`;
+  
+  el.innerHTML = `${iconMarkup}<span>${msg}</span>`;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 3000);
+}
+
+function switchTab(tabId) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+  
+  document.getElementById(`btn-tab-${tabId}`).classList.add('active');
+  document.getElementById(`tab-${tabId}`).classList.add('active');
+}
+
+function setLoading(on) {
+  const btn = document.getElementById('find-btn');
+  btn.classList.toggle('loading', on);
+  btn.disabled = on;
+}
+
+function clearPathLayers() {
+  state.pathLayers.forEach(l => map.removeLayer(l));
+  state.pathLayers = [];
+}
+
+function clearNetworkLayers() {
+  state.networkLayers.forEach(l => map.removeLayer(l));
+  state.networkLayers = [];
+}
+
+function enc(s) { return encodeURIComponent(s); }
+
+// ═══════════════════════════════════════════════════════════════════
+// Initial Data Fetch
+// ═══════════════════════════════════════════════════════════════════
+async function loadAll() {
+  try {
+    const [stRes, grRes, liRes, blRes] = await Promise.all([
+      fetch(`${API}/api/stations`),
+      fetch(`${API}/api/graph`),
+      fetch(`${API}/api/lines`),
+      fetch(`${API}/api/blocked`)
+    ]);
+    
+    if (!stRes.ok || !grRes.ok || !liRes.ok || !blRes.ok) {
+      throw new Error('Connection failed');
+    }
+
+    const stData = await stRes.json();
+    const grData = await grRes.json();
+    const liData = await liRes.json();
+    const blData = await blRes.json();
+
+    state.stations = stData.stations;
+    state.stations.sort((a, b) => a.name.localeCompare(b.name));
+    state.stationMap = Object.fromEntries(state.stations.map(s => [s.name, s]));
+    state.graphEdges = grData.edges;
+    state.lineData = liData.lines;
+    state.blockedEdges = blData.blocked_edges || [];
+
+    document.getElementById('status-dot').style.background = 'var(--success)';
+    document.getElementById('status-text').textContent = `${stData.total} stations · ${grData.total_edges} edges`;
+
+    drawNetwork();
+    drawMarkers();
+    buildLegend();
+    buildBlockedList();
+    setupSearch();
+  } catch (e) {
+    console.error(e);
+    toast('Cannot connect to backend server. Run: python backend/main.py', 'error');
+    document.getElementById('status-dot').style.background = 'var(--danger)';
+    document.getElementById('status-text').textContent = 'Backend Offline';
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// Draw Network (base graph edges)
+// ═══════════════════════════════════════════════════════════════════
+function drawNetwork() {
+  clearNetworkLayers();
+  
+  const isEdgeBlocked = (from, to) => {
+    return state.blockedEdges.some(e => 
+      (e.station_a === from && e.station_b === to) || 
+      (e.station_a === to && e.station_b === from)
+    );
+  };
+
+  state.graphEdges.forEach(edge => {
+    const a = state.stationMap[edge.from];
+    const b = state.stationMap[edge.to];
+    if (!a || !b) return;
+
+    const blocked = isEdgeBlocked(edge.from, edge.to);
+    
+    const color = blocked ? 'rgba(100, 116, 139, 0.2)' : (edge.color || '#666');
+    const poly = L.polyline(
+      [[a.lat, a.lng], [b.lat, b.lng]],
+      { 
+        color, 
+        weight: blocked ? 3 : 5, 
+        opacity: blocked ? 0.3 : 0.8,
+        dashArray: blocked ? '5, 8' : null
+      }
+    ).addTo(map);
+
+    if (blocked) {
+      const dangerPoly = L.polyline(
+        [[a.lat, a.lng], [b.lat, b.lng]],
+        { 
+          color: 'var(--danger)', 
+          weight: 4, 
+          opacity: 0.8,
+          dashArray: '2, 6'
+        }
+      ).addTo(map);
+      state.networkLayers.push(dangerPoly);
+    }
+
+    poly.on('mouseover', function() {
+      this.setStyle({ weight: blocked ? 4 : 7, opacity: 1 });
+    });
+    poly.on('mouseout', function() {
+      this.setStyle({ weight: blocked ? 3 : 5, opacity: blocked ? 0.3 : 0.8 });
+    });
+    
+    poly.on('click', function(e) {
+      showEdgePopup(edge, blocked, e.latlng);
+    });
+
+    state.networkLayers.push(poly);
+  });
+}
+
+function showEdgePopup(edge, blocked, latlng) {
+  const container = document.createElement('div');
+  container.className = 'edge-popup-container';
+  
+  container.innerHTML = `
+    <div class="edge-popup-title">${edge.from} ↔ ${edge.to}</div>
+    <div class="edge-popup-sub">Line: ${edge.line || 'MTR track'} (${edge.cost_km.toFixed(2)} km)</div>
+    <div class="popup-actions" style="margin-top: 6px;">
+      ${blocked 
+        ? `<button class="edge-popup-btn btn-unblock" onclick="blockEdgeAction('${edge.from}', '${edge.to}', 'unblock')">Unblock Section</button>`
+        : `<button class="edge-popup-btn btn-block" onclick="blockEdgeAction('${edge.from}', '${edge.to}', 'block')">Block Section</button>`
+      }
+    </div>
+  `;
+
+  L.popup({ maxWidth: 220 })
+    .setLatLng(latlng)
+    .setContent(container)
+    .openOn(map);
+}
+
+async function blockEdgeAction(stationA, stationB, action) {
+  map.closePopup();
+  setLoading(true);
+  try {
+    const r = await fetch(`${API}/api/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ station_a: stationA, station_b: stationB })
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || 'Request failed');
+    
+    toast(`${action === 'block' ? 'Blocked' : 'Unblocked'} section: ${stationA} ↔ ${stationB}`, 'success');
+    
+    state.blockedEdges = data.blocked_edges.map(e => ({ station_a: e[0], station_b: e[1] })) || [];
+    
+    drawNetwork();
+    buildBlockedList();
+    
+    if (state.startStation && state.goalStation) {
+      findPath();
+    }
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+// ── Draw Station Markers ──────────────────────────────────────────
+function drawMarkers() {
+  Object.values(state.markers).forEach(m => map.removeLayer(m));
+  state.markers = {};
+
+  state.stations.forEach(s => {
+    if (!s.lat || !s.lng) return;
+
+    const isInterchange = s.lines.length > 1;
+    const primaryLineColor = state.lineData.find(l => s.lines.includes(l.name))?.color || '#999';
+
+    const marker = L.circleMarker([s.lat, s.lng], {
+      radius: isInterchange ? 6.5 : 4.5,
+      weight: isInterchange ? 2.5 : 1.5,
+      color: '#ffffff',
+      fillColor: primaryLineColor,
+      fillOpacity: 1
+    }).addTo(map);
+
+    marker.bindTooltip(`${s.name} ${s.name_canto || ''}`, {
+      className: 'station-tooltip',
+      direction: 'top',
+      offset: [0, -5],
+      opacity: 0.95
+    });
+
+    marker.on('click', () => showStationPopup(s));
+    state.markers[s.name] = marker;
+  });
+}
+
+// ── Station Popup Actions ─────────────────────────────────────────
+async function showStationPopup(station) {
+  let detail = station;
+  try {
+    const r = await fetch(`${API}/api/station/${encodeURIComponent(station.name)}`);
+    if (r.ok) {
+      detail = await r.json();
+    }
+  } catch (e) {
+    console.warn(e);
+  }
+
+  const lineTags = (detail.lines || []).map(ln => {
+    const color = state.lineData.find(l => l.name === ln)?.color || '#888';
+    return `<span class="popup-line-tag" style="background:${color}">${ln}</span>`;
+  }).join('');
+
+  const connections = (detail.neighbors || []).map(n => 
+    `<span style="color:${n.color}; font-weight:600;">${n.name}</span> (${n.cost_km.toFixed(2)}km)`
+  ).join(', ');
+
+  const container = document.createElement('div');
+  container.className = 'popup-container';
+  container.innerHTML = `
+    <div class="popup-header">
+      <div class="popup-name">${station.name}</div>
+      <div class="popup-canto">${station.name_canto || ''}</div>
+      <div class="popup-lines">${lineTags}</div>
+    </div>
+    <div class="popup-nbrs">
+      <strong>Direct connections:</strong><br>${connections || 'None'}
+    </div>
+    <div class="popup-actions">
+      <button class="popup-btn btn-from" onclick="setFromPopup('${station.name}', 'from')">
+        Set as Departure
+      </button>
+      <button class="popup-btn btn-to" onclick="setFromPopup('${station.name}', 'to')">
+        Set as Destination
+      </button>
+    </div>
+  `;
+
+  L.popup({ maxWidth: 250 })
+    .setLatLng([station.lat, station.lng])
+    .setContent(container)
+    .openOn(map);
+
+  document.getElementById('map-info').innerHTML = `
+    <svg class="icon info-box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
+    <span>
+      Selected <strong>${station.name}</strong> (${detail.name_canto || ''})<br>
+      Lines: ${(detail.lines || []).join(' · ')} · Connections: ${detail.neighbor_count || 0}
+    </span>
+  `;
+}
+
+function setFromPopup(name, type) {
+  map.closePopup();
+  setQuickStation(name, type);
+}
+
+function highlightMarkerState() {
+  resetMarkers();
+  
+  if (state.startStation) {
+    const mk = state.markers[state.startStation];
+    if (mk) {
+      mk.setStyle({
+        radius: 8.5,
+        color: '#ffffff',
+        fillColor: 'var(--success)',
+        weight: 3.5
+      });
+    }
+  }
+  if (state.goalStation) {
+    const mk = state.markers[state.goalStation];
+    if (mk) {
+      mk.setStyle({
+        radius: 8.5,
+        color: '#ffffff',
+        fillColor: 'var(--accent-orange)',
+        weight: 3.5
+      });
+    }
+  }
+}
+
+function resetMarkers() {
+  state.stations.forEach(s => {
+    const mk = state.markers[s.name];
+    if (!mk) return;
+    const isInterchange = s.lines.length > 1;
+    const primaryLineColor = state.lineData.find(l => s.lines.includes(l.name))?.color || '#999';
+    
+    mk.setStyle({
+      radius: isInterchange ? 6.5 : 4.5,
+      weight: isInterchange ? 2.5 : 1.5,
+      color: '#ffffff',
+      fillColor: primaryLineColor
+    });
+  });
+}
+
+// ── Tab 3: System Lines Highlight ─────────────────────────────────
+function buildLegend() {
+  const container = document.getElementById('line-legend');
+  container.innerHTML = '';
+  state.lineData.forEach(line => {
+    const row = document.createElement('div');
+    row.className = 'legend-row';
+    row.innerHTML = `
+      <div class="legend-color" style="background:${line.color}"></div>
+      <div class="legend-name">${line.name} Line</div>
+      <div class="legend-count">${line.station_count} stops</div>
+    `;
+    row.onclick = () => highlightLine(line.name);
+    container.appendChild(row);
+  });
+}
+
+function highlightLine(lineName) {
+  const lineInfo = state.lineData.find(l => l.name === lineName);
+  if (!lineInfo) return;
+
+  toast(`Highlighting ${lineName} Line`, 'success');
+  clearNetworkLayers();
+  
+  if (state.highlightTimeout) {
+    clearTimeout(state.highlightTimeout);
+  }
+
+  state.graphEdges.forEach(edge => {
+    const a = state.stationMap[edge.from];
+    const b = state.stationMap[edge.to];
+    if (!a || !b) return;
+
+    const isThisLine = edge.line === lineName;
+    const color = isThisLine ? lineInfo.color : 'rgba(100,100,100,0.1)';
+    const weight = isThisLine ? 6 : 2;
+    const opacity = isThisLine ? 1 : 0.2;
+
+    const poly = L.polyline(
+      [[a.lat, a.lng], [b.lat, b.lng]],
+      { 
+        color, 
+        weight, 
+        opacity,
+        className: isThisLine ? 'line-highlight-active' : '' 
+      }
+    ).addTo(map);
+    state.networkLayers.push(poly);
+  });
+
+  const lineStations = state.stations.filter(s => s.lines.includes(lineName));
+  const coords = lineStations.map(s => [s.lat, s.lng]);
+  if (coords.length > 1) {
+    map.fitBounds(L.latLngBounds(coords), { padding: [50, 50] });
+  }
+
+  state.highlightTimeout = setTimeout(() => {
+    drawNetwork();
+  }, 4000);
+}
+
+// ── Tab 2: System Maintenance (Blocked List) ──────────────────────
+function buildBlockedList() {
+  const container = document.getElementById('blocked-list');
+  const resetBtn = document.getElementById('reset-all-btn');
+  container.innerHTML = '';
+  
+  if (state.blockedEdges.length === 0) {
+    resetBtn.style.display = 'none';
+    container.innerHTML = `
+      <div class="empty-state">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+        <p>No track blockages active. System is fully operational!</p>
+      </div>
+    `;
+    return;
+  }
+
+  resetBtn.style.display = 'flex';
+  state.blockedEdges.forEach(edge => {
+    const item = document.createElement('div');
+    item.className = 'blocked-item';
+    
+    const fullEdge = state.graphEdges.find(e => 
+      (e.from === edge.station_a && e.to === edge.station_b) || 
+      (e.from === edge.station_b && e.to === edge.station_a)
+    );
+    const lineName = fullEdge ? `${fullEdge.line} Line` : 'MTR Line';
+
+    item.innerHTML = `
+      <div class="blocked-info">
+        <div class="blocked-label">${edge.station_a} ↔ ${edge.station_b}</div>
+        <div class="blocked-sub">${lineName} · Maintenance Outage</div>
+      </div>
+      <button class="unblock-btn" onclick="blockEdgeAction('${edge.station_a}', '${edge.station_b}', 'unblock')">Unblock</button>
+    `;
+    container.appendChild(item);
+  });
+}
+
+async function unblockAllEdges() {
+  setLoading(true);
+  try {
+    for (const edge of [...state.blockedEdges]) {
+      await fetch(`${API}/api/unblock`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ station_a: edge.station_a, station_b: edge.station_b })
+      });
+    }
+    toast('Unblocked all edges. Original graph restored.', 'success');
+    state.blockedEdges = [];
+    drawNetwork();
+    buildBlockedList();
+    if (state.startStation && state.goalStation) {
+      findPath();
+    }
+  } catch (e) {
+    toast('Error restoring graph', 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+// ── Search & Chips Implementation ──────────────────────────────────
+function setupSearch() {
+  setupSearchInput('start-input', 'start-dropdown', 'start-clear', name => {
+    state.startStation = name;
+    highlightMarkerState();
+  });
+  setupSearchInput('goal-input', 'goal-dropdown', 'goal-clear', name => {
+    state.goalStation = name;
+    highlightMarkerState();
+  });
+
+  document.getElementById('swap-btn').onclick = () => {
+    [state.startStation, state.goalStation] = [state.goalStation, state.startStation];
+    
+    const startVal = document.getElementById('start-input').value;
+    const goalVal = document.getElementById('goal-input').value;
+    document.getElementById('start-input').value = goalVal;
+    document.getElementById('goal-input').value = startVal;
+    
+    document.getElementById('start-clear').style.display = goalVal ? 'flex' : 'none';
+    document.getElementById('goal-clear').style.display = startVal ? 'flex' : 'none';
+    
+    highlightMarkerState();
+    
+    if (state.startStation && state.goalStation) {
+      findPath();
+    }
+  };
+}
+
+function setQuickStation(name, type) {
+  if (type === 'from') {
+    state.startStation = name;
+    document.getElementById('start-input').value = name;
+    document.getElementById('start-clear').style.display = 'flex';
+  } else {
+    state.goalStation = name;
+    document.getElementById('goal-input').value = name;
+    document.getElementById('goal-clear').style.display = 'flex';
+  }
+  highlightMarkerState();
+
+  if (state.startStation && state.goalStation) {
+    findPath();
+  }
+}
+
+function clearSearch(type) {
+  document.getElementById(`${type}-input`).value = '';
+  document.getElementById(`${type}-clear`).style.display = 'none';
+  if (type === 'start') {
+    state.startStation = null;
+  } else {
+    state.goalStation = null;
+  }
+  highlightMarkerState();
+  clearPathLayers();
+  document.getElementById('results-section').style.display = 'none';
+  document.getElementById('compare-section').style.display = 'none';
+}
+
+function setupSearchInput(inputId, dropdownId, clearBtnId, onSelect) {
+  const input = document.getElementById(inputId);
+  const dd = document.getElementById(dropdownId);
+  const clearBtn = document.getElementById(clearBtnId);
+
+  input.addEventListener('input', () => {
+    const q = input.value.toLowerCase().trim();
+    clearBtn.style.display = q ? 'flex' : 'none';
+    
+    if (!q) { 
+      dd.classList.remove('open'); 
+      return; 
+    }
+    
+    const filtered = state.stations.filter(s =>
+      s.name.toLowerCase().includes(q) ||
+      (s.name_canto || '').includes(q)
+    ).slice(0, 8);
+    
+    renderDropdown(filtered, dd, input, clearBtn, onSelect);
+  });
+
+  input.addEventListener('focus', () => {
+    const q = input.value.toLowerCase().trim();
+    if (!q) {
+      renderDropdown(state.stations, dd, input, clearBtn, onSelect);
+    } else {
+      input.dispatchEvent(new Event('input'));
+    }
+  });
+
+  input.addEventListener('click', () => {
+    const q = input.value.toLowerCase().trim();
+    if (!q && !dd.classList.contains('open')) {
+      renderDropdown(state.stations, dd, input, clearBtn, onSelect);
+    }
+  });
+
+  document.addEventListener('click', e => {
+    if (!input.contains(e.target) && !dd.contains(e.target)) {
+      dd.classList.remove('open');
+    }
+  });
+}
+
+function renderDropdown(stations, dd, input, clearBtn, onSelect) {
+  dd.innerHTML = '';
+  if (!stations.length) { 
+    dd.classList.remove('open'); 
+    return; 
+  }
+  
+  stations.forEach(s => {
+    const item = document.createElement('div');
+    item.className = 'dropdown-item';
+    
+    const dots = (s.lines || []).map(ln => {
+      const c = state.lineData.find(l => l.name === ln)?.color || '#999';
+      return `<span class="line-dot" style="background:${c}" title="${ln} Line"></span>`;
+    }).join('');
+
+    item.innerHTML = `
+      <div style="display:flex; align-items:center;">
+        <span class="di-name">${s.name}</span>
+        <span class="di-canto">${s.name_canto || ''}</span>
+      </div>
+      <span class="di-lines">${dots}</span>
+    `;
+    
+    item.onclick = () => {
+      input.value = s.name;
+      clearBtn.style.display = 'flex';
+      onSelect(s.name);
+      dd.classList.remove('open');
+      
+      if (s.lat && s.lng) {
+        map.flyTo([s.lat, s.lng], 13.5, { duration: 0.8 });
+      }
+    };
+    dd.appendChild(item);
+  });
+  dd.classList.add('open');
+}
+
+// ── Algorithm Select Controls ────────────────────────────────────
+function setMode(mode) {
+  state.mode = mode;
+  document.getElementById('mode-single').classList.toggle('active', mode === 'single');
+  document.getElementById('mode-compare').classList.toggle('active', mode === 'compare');
+
+  const cards = document.querySelectorAll('.algo-card');
+  if (mode === 'compare') {
+    cards.forEach(c => c.classList.add('selected', 'compare-mode'));
+  } else {
+    cards.forEach(c => {
+      c.classList.remove('compare-mode');
+      c.classList.toggle('selected', c.dataset.algo === state.selectedAlgo);
+    });
+  }
+  
+  if (state.startStation && state.goalStation) {
+    findPath();
+  }
+}
+
+function selectAlgo(algo, el) {
+  if (state.mode === 'compare') return;
+  state.selectedAlgo = algo;
+  document.querySelectorAll('.algo-card').forEach(c => c.classList.remove('selected'));
+  el.classList.add('selected');
+  
+  if (state.startStation && state.goalStation) {
+    findPath();
+  }
+}
+
+// ── Pathfinding Trigger Logic ─────────────────────────────────────
+async function findPath() {
+  if (!state.startStation || !state.goalStation) {
+    toast('Select both departure and destination stations', 'error');
+    return;
+  }
+  if (state.startStation === state.goalStation) {
+    toast('Departure and destination must be different', 'error');
+    return;
+  }
+
+  setLoading(true);
+  clearPathLayers();
+  highlightMarkerState();
+
+  try {
+    if (state.mode === 'compare') {
+      await runCompare();
+    } else {
+      await runSingle();
+    }
+  } catch (e) {
+    toast(`Routing failed: ${e.message}`, 'error');
+  } finally {
+    setLoading(false);
+  }
+}
+
+// ── Single Mode Itinerary ──────────────────────────────────────────
+async function runSingle() {
+  const url = `${API}/api/pathfind?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}&algorithm=${state.selectedAlgo}`;
+  const r = await fetch(url);
+  const data = await r.json();
+  
+  if (!r.ok) {
+    throw new Error(data.detail || `HTTP ${r.status}`);
+  }
+  if (!data.found) {
+    toast('No path found. Tracks may be blocked!', 'error');
+    return;
+  }
+
+  drawPathOnMap(data.path_segments, data.path_coords, state.selectedAlgo, data.explored_coords);
+  showSingleResult(data);
+  fitPath(data.path_coords);
+
+  document.getElementById('results-section').style.display = 'block';
+  document.getElementById('compare-section').style.display = 'none';
+}
+
+// ── Compare Mode 4 Algorithms ──────────────────────────────────────
+async function runCompare() {
+  const compUrl = `${API}/api/compare?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}`;
+  const cRes = await fetch(compUrl);
+  const compareData = await cRes.json();
+  if (!cRes.ok) throw new Error(compareData.detail);
+
+  const metUrl = `${API}/api/pathfind/metrics?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}`;
+  const mRes = await fetch(metUrl);
+  const metricsData = await mRes.json();
+  if (!mRes.ok) throw new Error(metricsData.detail);
+
+  showCompareResult(compareData, metricsData);
+
+  const astarResult = compareData.results.find(r => r.algorithm_key === 'astar');
+  if (astarResult && astarResult.found) {
+    drawPathOnMap(astarResult.path_segments, astarResult.path_coords, 'astar', astarResult.explored_coords);
+    fitPath(astarResult.path_coords);
+    state.activeComparePath = 'astar';
+  }
+
+  document.getElementById('results-section').style.display = 'none';
+  document.getElementById('compare-section').style.display = 'block';
+}
+
+// ── Draw Path & Animation Flow ────────────────────────────────────
+function drawPathOnMap(segments, coords, algoKey, exploredCoords = []) {
+  clearPathLayers();
+  const baseColor = COMPARE_COLORS[algoKey] || '#2563eb';
+
+  // 1. Draw explored nodes (beautiful translucent glowing circles in algorithm's color)
+  if (exploredCoords && exploredCoords.length) {
+    exploredCoords.forEach(coord => {
+      // Avoid drawing over start/end
+      if (coords && coords.length > 1) {
+        const start = coords[0], end = coords[coords.length - 1];
+        if ((coord[0] === start[0] && coord[1] === start[1]) || 
+            (coord[0] === end[0] && coord[1] === end[1])) {
+          return;
+        }
+      }
+
+      const exploredMarker = L.circleMarker([coord[0], coord[1]], {
+        radius: 5.5,
+        color: baseColor,
+        weight: 1.5,
+        opacity: 0.6,
+        fillColor: baseColor,
+        fillOpacity: 0.25,
+        zIndexOffset: 5
+      }).addTo(map);
+      
+      state.pathLayers.push(exploredMarker);
+    });
+  }
+
+  // 2. Thick glow underlay
+  if (coords && coords.length > 1) {
+    const glowLine = L.polyline(coords.map(c => [c[0], c[1]]), {
+      color: baseColor,
+      weight: 16,
+      opacity: 0.22
+    }).addTo(map);
+    state.pathLayers.push(glowLine);
+  }
+
+  // 3. Thick overlay paths colored by lines (weight: 8px for bold visibility)
+  if (segments && segments.length) {
+    segments.forEach(seg => {
+      const from = state.stationMap[seg.from];
+      const to = state.stationMap[seg.to];
+      if (!from || !to) return;
+      
+      const segmentColor = seg.color || baseColor;
+      
+      // Layer A: Thick solid line representing MTR line color
+      const solidLine = L.polyline([[from.lat, from.lng], [to.lat, to.lng]], {
+        color: segmentColor,
+        weight: 8,
+        opacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(map);
+      state.pathLayers.push(solidLine);
+
+      // Layer B: Thin, moving dashed flow overlay representing transit direction
+      const flowLine = L.polyline([[from.lat, from.lng], [to.lat, to.lng]], {
+        color: '#ffffff',
+        weight: 3,
+        opacity: 0.8,
+        lineCap: 'round',
+        lineJoin: 'round',
+        className: 'path-line-active'
+      }).addTo(map);
+      state.pathLayers.push(flowLine);
+    });
+  }
+
+  // 4. Start & Goal markers
+  if (coords && coords.length) {
+    const start = coords[0];
+    const end = coords[coords.length - 1];
+    
+    const startMarker = L.circleMarker([start[0], start[1]], {
+      radius: 9,
+      color: '#ffffff',
+      fillColor: 'var(--success)',
+      weight: 3.5,
+      zIndexOffset: 1000
+    }).addTo(map);
+    state.pathLayers.push(startMarker);
+
+    const goalMarker = L.circleMarker([end[0], end[1]], {
+      radius: 9,
+      color: '#ffffff',
+      fillColor: 'var(--accent-orange)',
+      weight: 3.5,
+      zIndexOffset: 1000
+    }).addTo(map);
+    state.pathLayers.push(goalMarker);
+  }
+}
+
+function fitPath(coords) {
+  if (!coords || coords.length < 2) return;
+  const bounds = L.latLngBounds(coords.map(c => [c[0], c[1]]));
+  map.fitBounds(bounds, { padding: [60, 60] });
+}
+
+// ── Single Result Panel Render ────────────────────────────────────
+function showSingleResult(data) {
+  const badge = document.getElementById('result-algo-badge');
+  badge.textContent = ALGO_LABELS[data.algorithm_key] || data.algorithm_key.toUpperCase();
+  badge.style.borderColor = COMPARE_COLORS[data.algorithm_key];
+  badge.style.color = COMPARE_COLORS[data.algorithm_key];
+
+  const statsEl = document.getElementById('result-stats');
+  const isOptimal = data.algorithm_key === 'ucs' || data.algorithm_key === 'astar';
+  
+  statsEl.innerHTML = `
+    <div class="stat-box ${isOptimal ? 'optimal' : ''}">
+      <div class="stat-value">${data.cost.toFixed(2)} km</div>
+      <div class="stat-label">Distance</div>
+    </div>
+    <div class="stat-box">
+      <div class="stat-value">${data.path_length}</div>
+      <div class="stat-label">Stops</div>
+    </div>
+    <div class="stat-box">
+      <div class="stat-value">${data.explored_count}</div>
+      <div class="stat-label">Explored</div>
+    </div>
+    <div class="stat-box">
+      <div class="stat-value" style="color: var(--accent); font-size:14px; font-weight:700;">${data.execution_time_ms ? data.execution_time_ms.toFixed(3) + ' ms' : '–'}</div>
+      <div class="stat-label">Speed</div>
+    </div>
+  `;
+
+  const listEl = document.getElementById('path-list');
+  listEl.innerHTML = '';
+  
+  data.path.forEach((name, i) => {
+    const s = state.stationMap[name] || {};
+    const step = document.createElement('div');
+    step.className = 'path-step';
+    step.innerHTML = `
+      <div class="path-step-num">${i + 1}</div>
+      <div class="path-step-name">${name}</div>
+      <div class="path-step-canto">${s.name_canto || ''}</div>
+    `;
+    step.onclick = () => {
+      if (s.lat && s.lng) map.flyTo([s.lat, s.lng], 14.5, { duration: 0.6 });
+    };
+    listEl.appendChild(step);
+
+    if (i < data.path.length - 1) {
+      const seg = data.path_segments?.[i];
+      const arrow = document.createElement('div');
+      arrow.className = 'path-arrow';
+      arrow.innerHTML = `
+        <div class="path-arrow-line" style="background:${seg?.color || 'var(--border-hi)'}"></div>
+        <div class="path-arrow-dist">${seg?.cost_km ? seg.cost_km.toFixed(2) + 'km' : '–'}</div>
+      `;
+      listEl.appendChild(arrow);
+    }
+  });
+
+  toast(`Found path: ${data.cost.toFixed(2)} km stop count: ${data.path_length} (${data.execution_time_ms.toFixed(2)}ms)`, 'success');
+}
+
+// ── Compare Result Panel Render ───────────────────────────────────
+function showCompareResult(compareData, metricsData) {
+  const grid = document.getElementById('compare-grid');
+  const tabs = document.getElementById('compare-tabs');
+  grid.innerHTML = '';
+  tabs.innerHTML = '';
+
+  const metricsMap = Object.fromEntries((metricsData.metrics || []).map(m => [m.algorithm_key, m]));
+  const maxExplored = Math.max(...(metricsData.metrics || []).map(m => m.explored_count || 0));
+  const maxTime = Math.max(...(metricsData.metrics || []).map(m => m.execution_time_ms || 0));
+  const maxCost = Math.max(...(compareData.results || []).map(r => r.cost || 0));
+
+  const ORDER = ['bfs', 'ucs', 'greedy', 'astar'];
+  
+  ORDER.forEach(key => {
+    const r = compareData.results.find(res => res.algorithm_key === key);
+    const m = metricsMap[key] || {};
+    if (!r) return;
+
+    const color = COMPARE_COLORS[key];
+    const isOpt = m.is_optimal;
+
+    const exploredPct = maxExplored > 0 ? ((m.explored_count || 0) / maxExplored * 100) : 0;
+    const timePct = maxTime > 0 ? ((m.execution_time_ms || 0) / maxTime * 100) : 0;
+    const costPct = maxCost > 0 ? ((r.cost || 0) / maxCost * 100) : 0;
+
+    const row = document.createElement('div');
+    row.className = `compare-algo-row ${state.activeComparePath === key ? 'active-compare' : ''}`;
+    row.id = `compare-row-${key}`;
+
+    row.innerHTML = `
+      <div class="compare-row-top" style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+        <div class="compare-algo-name" style="font-weight:700; font-size:12px; color:var(--text-primary);">${ALGO_LABELS[key]} — ${r.algorithm}</div>
+      </div>
+      
+      <div class="compare-visual-metrics" style="display:flex; flex-direction:column; gap:6px;">
+        <!-- Metric 1: Execution Time (Speed) -->
+        <div class="compare-metric-group">
+          <div style="display:flex; justify-content:space-between; font-size:10px; font-weight:600; color:var(--text-secondary); margin-bottom:2px;">
+            <span>Thời gian chạy (Speed)</span>
+            <span style="font-family:var(--font-mono); color:var(--accent); font-weight:700;">⚡ ${m.execution_time_ms ? m.execution_time_ms.toFixed(3) + ' ms' : '–'}</span>
+          </div>
+          <div class="bar-wrap" style="height:4px; background:rgba(0,0,0,0.03); border-radius:2px; overflow:hidden;">
+            <div class="bar-fill" style="width:${timePct}%; height:100%; background:${color}; border-radius:2px;"></div>
+          </div>
+        </div>
+
+        <!-- Metric 2: Distance (km) -->
+        <div class="compare-metric-group">
+          <div style="display:flex; justify-content:space-between; font-size:10px; font-weight:600; color:var(--text-secondary); margin-bottom:2px;">
+            <span>Quãng đường (Stops)</span>
+            <span style="font-family:var(--font-mono); color:var(--text-primary); font-weight:700;">${r.found ? r.cost.toFixed(2) + ' km (' + r.path_length + ' ga)' : 'Không tìm thấy'}</span>
+          </div>
+          <div class="bar-wrap" style="height:4px; background:rgba(0,0,0,0.03); border-radius:2px; overflow:hidden;">
+            <div class="bar-fill" style="width:${costPct}%; height:100%; background:${color}; border-radius:2px;"></div>
+          </div>
+        </div>
+        
+        <!-- Metric 3: Explored Nodes -->
+        <div class="compare-metric-group">
+          <div style="display:flex; justify-content:space-between; font-size:10px; font-weight:600; color:var(--text-secondary); margin-bottom:2px;">
+            <span>Số ga đã duyệt (Explored)</span>
+            <span style="font-family:var(--font-mono); color:var(--text-primary); font-weight:700;">${m.explored_count || 0} ga</span>
+          </div>
+          <div class="bar-wrap" style="height:4px; background:rgba(0,0,0,0.03); border-radius:2px; overflow:hidden;">
+            <div class="bar-fill" style="width:${exploredPct}%; height:100%; background:${color}; border-radius:2px;"></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    row.onclick = () => {
+      if (!r.found) return;
+      
+      document.querySelectorAll('.compare-algo-row').forEach(el => el.classList.remove('active-compare'));
+      row.classList.add('active-compare');
+
+      drawPathOnMap(r.path_segments, r.path_coords, key, r.explored_coords);
+      state.activeComparePath = key;
+      
+      document.querySelectorAll('.cpt-btn').forEach(b => b.classList.toggle('active', b.dataset.algo === key));
+    };
+
+    grid.appendChild(row);
+
+    const tabBtn = document.createElement('button');
+    tabBtn.className = `cpt-btn ${key === 'astar' ? 'active' : ''}`;
+    tabBtn.dataset.algo = key;
+    tabBtn.textContent = ALGO_LABELS[key];
+    tabBtn.style.border = `1.5px solid ${color}`;
+    tabBtn.style.color = color;
+    
+    if (key === 'astar') {
+      tabBtn.style.background = color;
+      tabBtn.style.color = '#ffffff';
+    }
+
+    tabBtn.onclick = (e) => {
+      e.stopPropagation();
+      if (!r.found) return;
+      
+      document.querySelectorAll('.cpt-btn').forEach(b => {
+        const k = b.dataset.algo;
+        const col = COMPARE_COLORS[k];
+        b.classList.remove('active');
+        b.style.background = 'transparent';
+        b.style.color = col;
+      });
+      
+      tabBtn.classList.add('active');
+      tabBtn.style.background = color;
+      tabBtn.style.color = '#ffffff';
+
+      document.querySelectorAll('.compare-algo-row').forEach(el => el.classList.remove('active-compare'));
+      document.getElementById(`compare-row-${key}`).classList.add('active-compare');
+
+      drawPathOnMap(r.path_segments, r.path_coords, key, r.explored_coords);
+      state.activeComparePath = key;
+    };
+    
+    tabs.appendChild(tabBtn);
+  });
+
+  toast(`Comparison loaded successfully · Optimal path: ${metricsData.best_cost.toFixed(2)} km`, 'success');
+}
+
+loadAll();
+</script>
+</body>
+</html>

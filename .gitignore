@@ -1,3 +1,6 @@
 .DS_Store
 __pycache__/
 *.pyc
+venv/
+ui-ux-pro-max-skill/
+.tempmediaStorage/
