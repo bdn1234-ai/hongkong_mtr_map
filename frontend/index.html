@@ -1573,6 +1573,7 @@ async function loadAll() {
     const blData = await blRes.json();
 
     state.stations = stData.stations;
+    state.stations.sort((a, b) => a.name.localeCompare(b.name));
     state.stationMap = Object.fromEntries(state.stations.map(s => [s.name, s]));
     state.graphEdges = grData.edges;
     state.lineData = liData.lines;
@@ -2046,7 +2047,19 @@ function setupSearchInput(inputId, dropdownId, clearBtnId, onSelect) {
   });
 
   input.addEventListener('focus', () => {
-    if (input.value) input.dispatchEvent(new Event('input'));
+    const q = input.value.toLowerCase().trim();
+    if (!q) {
+      renderDropdown(state.stations, dd, input, clearBtn, onSelect);
+    } else {
+      input.dispatchEvent(new Event('input'));
+    }
+  });
+
+  input.addEventListener('click', () => {
+    const q = input.value.toLowerCase().trim();
+    if (!q && !dd.classList.contains('open')) {
+      renderDropdown(state.stations, dd, input, clearBtn, onSelect);
+    }
   });
 
   document.addEventListener('click', e => {
