@@ -1660,7 +1660,7 @@ function showEdgePopup(edge, blocked, latlng) {
   
   container.innerHTML = `
     <div class="edge-popup-title">${edge.from} ↔ ${edge.to}</div>
-    <div class="edge-popup-sub">Line: ${edge.line || 'MTR track'} (${edge.cost_km.toFixed(2)} km)</div>
+    <div class="edge-popup-sub">Line: ${edge.line || 'MTR track'} (${edge.cost.toFixed(2)} km)</div>
     <div class="popup-actions" style="margin-top: 6px;">
       ${blocked 
         ? `<button class="edge-popup-btn btn-unblock" onclick="blockEdgeAction('${edge.from}', '${edge.to}', 'unblock')">Unblock Section</button>`
