@@ -1464,7 +1464,12 @@ let state = {
   networkLayers: [], // Base network edge lines
   markers: {}, // Station L.circleMarker mapping
   activeComparePath: null,
-  highlightTimeout: null
+  highlightTimeout: null,
+
+  vStartMarker: null,
+  vGoalMarker: null,
+  virtualStartCoords: null,
+  virtualGoalCoords: null
 };
 
 // ═══════════════════════════════════════════════════════════════════
@@ -1506,6 +1511,71 @@ function toggleTheme() {
   localStorage.setItem('theme', isDark ? 'dark' : 'light');
   updateMapTiles(!isDark);
   toast(`Switched to ${isDark ? 'Dark' : 'Light'} theme`, 'success');
+}
+
+// 1. Hiển thị Popup khi click lên bản đồ trống
+map.on('click', function (e) {
+  const lat = e.latlng.lat;
+  const lng = e.latlng.lng;
+
+  const container = document.createElement('div');
+  container.className = 'popup-container';
+  container.innerHTML = `
+  <div class="popup-header">
+    <div class="popup-name">Vị trí tùy chọn (Walk)</div>
+    <div class="popup-canto">Tọa độ: ${lat.toFixed(4)}, ${lng.toFixed(4)}</div>
+  </div>
+  <div class="popup-actions" style="margin-top: 6px;">
+    <button class="popup-btn btn-from" onclick="setVirtualPoint(${lat}, ${lng}, 'from')">
+      Set as Departure
+    </button>
+    <button class="popup-btn btn-to" onclick="setVirtualPoint(${lat}, ${lng}, 'to')">
+      Set as Destination
+    </button>
+  </div>
+`;
+
+  L.popup({ maxWidth: 220 })
+    .setLatLng(e.latlng)
+    .setContent(container)
+    .openOn(map);
+});
+
+// 2. Hàm xử lý khi bấm nút chọn trong Popup
+function setVirtualPoint(lat, lng, type) {
+  map.closePopup();
+  const pointLabel = `📍 ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+
+  if (type === 'from') {
+    state.startStation = 'V_START';
+    state.virtualStartCoords = { lat: lat, lng: lng };
+    document.getElementById('start-input').value = pointLabel;
+    document.getElementById('start-clear').style.display = 'flex';
+
+    // Vẽ marker màu xanh (success) cho điểm đi
+    if (state.vStartMarker) map.removeLayer(state.vStartMarker);
+    state.vStartMarker = L.circleMarker([lat, lng], {
+      radius: 7, color: '#ffffff', fillColor: 'var(--success)', weight: 2, zIndexOffset: 2000
+    }).addTo(map).bindTooltip("Điểm xuất phát", { className: 'station-tooltip', direction: 'top', offset: [0, -5] });
+
+  } else {
+    state.goalStation = 'V_GOAL';
+    state.virtualGoalCoords = { lat: lat, lng: lng };
+    document.getElementById('goal-input').value = pointLabel;
+    document.getElementById('goal-clear').style.display = 'flex';
+
+    // Vẽ marker màu cam (accent-orange) cho điểm đến
+    if (state.vGoalMarker) map.removeLayer(state.vGoalMarker);
+    state.vGoalMarker = L.circleMarker([lat, lng], {
+      radius: 7, color: '#ffffff', fillColor: 'var(--accent-orange)', weight: 2, zIndexOffset: 2000
+    }).addTo(map).bindTooltip("Điểm đến", { className: 'station-tooltip', direction: 'top', offset: [0, -5] });
+  }
+
+  resetMarkers(); // Hủy highlight các ga cũ nếu có
+
+  if (state.startStation && state.goalStation) {
+    findPath();
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -2010,19 +2080,31 @@ function setQuickStation(name, type) {
   }
 }
 
-function clearSearch(type) {
-  document.getElementById(`${type}-input`).value = '';
-  document.getElementById(`${type}-clear`).style.display = 'none';
-  if (type === 'start') {
-    state.startStation = null;
-  } else {
-    state.goalStation = null;
+  function clearSearch(type) {
+    document.getElementById(`${type}-input`).value = '';
+    document.getElementById(`${type}-clear`).style.display = 'none';
+
+    if (type === 'start') {
+      state.startStation = null;
+      state.virtualStartCoords = null;
+      if (state.vStartMarker) {
+        map.removeLayer(state.vStartMarker);
+        state.vStartMarker = null;
+      }
+    } else {
+      state.goalStation = null;
+      state.virtualGoalCoords = null;
+      if (state.vGoalMarker) {
+        map.removeLayer(state.vGoalMarker);
+        state.vGoalMarker = null;
+      }
+    }
+
+    highlightMarkerState();
+    clearPathLayers();
+    document.getElementById('results-section').style.display = 'none';
+    document.getElementById('compare-section').style.display = 'none';
   }
-  highlightMarkerState();
-  clearPathLayers();
-  document.getElementById('results-section').style.display = 'none';
-  document.getElementById('compare-section').style.display = 'none';
-}
 
 function setupSearchInput(inputId, dropdownId, clearBtnId, onSelect) {
   const input = document.getElementById(inputId);
@@ -2169,51 +2251,63 @@ async function findPath() {
 }
 
 // ── Single Mode Itinerary ──────────────────────────────────────────
-async function runSingle() {
-  const url = `${API}/api/pathfind?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}&algorithm=${state.selectedAlgo}`;
-  const r = await fetch(url);
-  const data = await r.json();
-  
-  if (!r.ok) {
-    throw new Error(data.detail || `HTTP ${r.status}`);
-  }
-  if (!data.found) {
-    toast('No path found. Tracks may be blocked!', 'error');
-    return;
-  }
+  // ── Single Mode Itinerary ──────────────────────────────────────────
+  async function runSingle() {
+    let url = `${API}/api/pathfind?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}&algorithm=${state.selectedAlgo}`;
 
-  drawPathOnMap(data.path_segments, data.path_coords, state.selectedAlgo, data.explored_coords);
-  showSingleResult(data);
-  fitPath(data.path_coords);
+    // NẾU CÓ VIRTUAL NODE, ĐÍNH KÈM TỌA ĐỘ VÀO URL
+    if (state.virtualStartCoords) url += `&slat=${state.virtualStartCoords.lat}&slng=${state.virtualStartCoords.lng}`;
+    if (state.virtualGoalCoords) url += `&glat=${state.virtualGoalCoords.lat}&glng=${state.virtualGoalCoords.lng}`;
 
-  document.getElementById('results-section').style.display = 'block';
-  document.getElementById('compare-section').style.display = 'none';
-}
+    const r = await fetch(url);
+    const data = await r.json();
 
-// ── Compare Mode 4 Algorithms ──────────────────────────────────────
-async function runCompare() {
-  const compUrl = `${API}/api/compare?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}`;
-  const cRes = await fetch(compUrl);
-  const compareData = await cRes.json();
-  if (!cRes.ok) throw new Error(compareData.detail);
+    if (!r.ok) {
+      throw new Error(data.detail || `HTTP ${r.status}`);
+    }
+    if (!data.found) {
+      toast('No path found. Tracks may be blocked!', 'error');
+      return;
+    }
 
-  const metUrl = `${API}/api/pathfind/metrics?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}`;
-  const mRes = await fetch(metUrl);
-  const metricsData = await mRes.json();
-  if (!mRes.ok) throw new Error(metricsData.detail);
+    drawPathOnMap(data.path_segments, data.path_coords, state.selectedAlgo, data.explored_coords);
+    showSingleResult(data);
+    fitPath(data.path_coords);
 
-  showCompareResult(compareData, metricsData);
-
-  const astarResult = compareData.results.find(r => r.algorithm_key === 'astar');
-  if (astarResult && astarResult.found) {
-    drawPathOnMap(astarResult.path_segments, astarResult.path_coords, 'astar', astarResult.explored_coords);
-    fitPath(astarResult.path_coords);
-    state.activeComparePath = 'astar';
+    document.getElementById('results-section').style.display = 'block';
+    document.getElementById('compare-section').style.display = 'none';
   }
 
-  document.getElementById('results-section').style.display = 'none';
-  document.getElementById('compare-section').style.display = 'block';
-}
+  // ── Compare Mode 4 Algorithms ──────────────────────────────────────
+  async function runCompare() {
+    let compUrl = `${API}/api/compare?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}`;
+    let metUrl = `${API}/api/pathfind/metrics?start=${enc(state.startStation)}&goal=${enc(state.goalStation)}`;
+
+    // NẾU CÓ VIRTUAL NODE, ĐÍNH KÈM TỌA ĐỘ VÀO URL
+    let extraParams = '';
+    if (state.virtualStartCoords) extraParams += `&slat=${state.virtualStartCoords.lat}&slng=${state.virtualStartCoords.lng}`;
+    if (state.virtualGoalCoords) extraParams += `&glat=${state.virtualGoalCoords.lat}&glng=${state.virtualGoalCoords.lng}`;
+
+    const cRes = await fetch(compUrl + extraParams);
+    const compareData = await cRes.json();
+    if (!cRes.ok) throw new Error(compareData.detail);
+
+    const mRes = await fetch(metUrl + extraParams);
+    const metricsData = await mRes.json();
+    if (!mRes.ok) throw new Error(metricsData.detail);
+
+    showCompareResult(compareData, metricsData);
+
+    const astarResult = compareData.results.find(r => r.algorithm_key === 'astar');
+    if (astarResult && astarResult.found) {
+      drawPathOnMap(astarResult.path_segments, astarResult.path_coords, 'astar', astarResult.explored_coords);
+      fitPath(astarResult.path_coords);
+      state.activeComparePath = 'astar';
+    }
+
+    document.getElementById('results-section').style.display = 'none';
+    document.getElementById('compare-section').style.display = 'block';
+  }
 
 // ── Draw Path & Animation Flow ────────────────────────────────────
 function drawPathOnMap(segments, coords, algoKey, exploredCoords = []) {

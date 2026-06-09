@@ -36,6 +36,41 @@ from algorithms.astar.astar import astar as _astar_raw
 
 # ── Normalise algorithm signatures ───────────────────────────────────────────
 # bfs(data, start, goal) ✓  ucs/greedy use (data, src, des) → wrap to uniform API
+# Lớp giả lập GraphData để dùng chung cho các Node Ảo mà không cần sửa code thuật toán
+class DynamicGraphWrapper:
+    def __init__(self, base_data, dynamic_dict, s_coords, g_coords):
+        self.base = base_data
+        self.graph = dynamic_dict
+        self.s_coords = s_coords
+        self.g_coords = g_coords
+
+    def has_node(self, node):
+        # Kiểm tra xem node có trong đồ thị động không
+        return node in self.graph
+        
+    def get_nodes(self):
+        # Trả về danh sách tất cả các node
+        return list(self.graph.keys())
+
+    def get_neighbors(self, node):
+        return self.graph.get(node, [])
+
+    def get_cost(self, u, v):
+        for neighbor, cost in self.graph.get(u, []):
+            if neighbor == v:
+                return cost
+        return float("inf")
+
+    def get_coord(self, node):
+        if node == 'V_START' and self.s_coords: return (self.s_coords['lat'], self.s_coords['lng'])
+        if node == 'V_GOAL' and self.g_coords: return (self.g_coords['lat'], self.g_coords['lng'])
+        return self.base.get_coord(node)
+        
+    def heuristic(self, a, b):
+        coord_a = self.get_coord(a)
+        coord_b = self.get_coord(b)
+        if not coord_a or not coord_b: return 0
+        return self.base.haversine(coord_a[0], coord_a[1], coord_b[0], coord_b[1])
 
 def bfs(data, start, goal):
     result = _bfs_raw(data, start, goal)
@@ -102,17 +137,31 @@ def _compute_real_cost(path: list[str]) -> float:
     return round(cost, 4)
 
 
-def _run_algorithm(algorithm: str, start: str, goal: str) -> dict:
+def _run_algorithm(algorithm: str, start: str, goal: str, start_coords: dict = None, goal_coords: dict = None) -> dict:
     """
     Run one algorithm, measure time, return a normalised result dict.
-    Returns dict with keys: found, path, cost, original_cost, explored,
-    explored_count, path_length, execution_time_ms, path_coords,
-    explored_coords, path_segments, algorithm, algorithm_key, start, goal.
+    If Virtual Nodes are used, start_coords and goal_coords must be provided.
     """
     algo_name, algo_func = ALGORITHMS[algorithm]
 
+    # Kiểm tra xem có đang dùng Virtual Nodes hay không
+    is_virtual = start_coords is not None or goal_coords is not None
+    graph_to_use = _data # Mặc định dùng đồ thị tĩnh (MTR only)
+
+    if is_virtual:
+        # Xử lý tọa độ Start Node / Goal Node
+        s_coords = start_coords if start_coords else {"lat": _data.get_coord(start)[0], "lng": _data.get_coord(start)[1]}
+        g_coords = goal_coords if goal_coords else {"lat": _data.get_coord(goal)[0], "lng": _data.get_coord(goal)[1]}
+        
+        # Sinh ra dict đồ thị tạm (động)
+        dynamic_dict = _data.build_dynamic_graph(s_coords, g_coords)
+        
+        # Bọc dict này vào class Wrapper để tương thích hoàn toàn với thuật toán
+        graph_to_use = DynamicGraphWrapper(_data, dynamic_dict, s_coords, g_coords)
+
     t0 = time.perf_counter()
-    result = algo_func(_data, start, goal)
+    # Các thuật toán giờ đây sẽ chạy trên graph_to_use một cách trơn tru
+    result = algo_func(graph_to_use, start, goal) 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 3)
 
     base = {
@@ -130,23 +179,38 @@ def _run_algorithm(algorithm: str, start: str, goal: str) -> dict:
     explored: list[str] = result["explored"]
     original_cost = result["cost"]
 
-    # BFS returns hop count; recalculate real km distance
-    real_cost = _compute_real_cost(path) if algorithm == "bfs" else original_cost
+    # Sửa tính khoảng cách thực tế bằng graph_to_use thay vì _data tĩnh
+    if algorithm == "bfs":
+        real_cost = 0.0
+        for i in range(len(path) - 1):
+            real_cost += graph_to_use.get_cost(path[i], path[i + 1])
+        real_cost = round(real_cost, 4)
+    else:
+        real_cost = original_cost
 
-    # Coordinates for map rendering
-    path_coords = [_data.get_coord(s) for s in path]
-    explored_coords = [_data.get_coord(s) for s in explored if _data.get_coord(s)]
+    # Coordinates for map rendering (Phải dùng graph_to_use mới lấy được tọa độ điểm Ảo)
+    path_coords = [graph_to_use.get_coord(s) for s in path]
+    explored_coords = [graph_to_use.get_coord(s) for s in explored if graph_to_use.get_coord(s)]
 
     # Per-segment info for path coloring
     path_segments = []
     for i in range(len(path) - 1):
         u, v = path[i], path[i + 1]
+        
+        # Xử lý màu sắc riêng cho nét đứt đi bộ
+        if "V_START" in [u, v] or "V_GOAL" in [u, v]:
+            line_name = "Walk"
+            line_color = "#8b5cf6"  # Màu tím hiển thị ở frontend
+        else:
+            line_name = _line_data.get_edge_line(u, v)
+            line_color = _line_data.get_edge_color(u, v)
+
         path_segments.append({
             "from": u,
             "to": v,
-            "cost_km": round(_data.get_cost(u, v), 4),
-            "line": _line_data.get_edge_line(u, v),
-            "color": _line_data.get_edge_color(u, v),
+            "cost_km": round(graph_to_use.get_cost(u, v), 4),
+            "line": line_name,
+            "color": line_color,
         })
 
     return {
@@ -220,21 +284,22 @@ def get_graph():
 # API 3: GET /api/pathfind
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# ═══════════════════════════════════════════════════════════════════════════════
+# API 3: GET /api/pathfind
+# ═══════════════════════════════════════════════════════════════════════════════
+
 @app.get("/api/pathfind", summary="Tìm đường bằng 1 thuật toán")
 def pathfind(
-    start: str = Query(..., description="Tên ga đi, VD: Central"),
-    goal:  str = Query(..., description="Tên ga đến, VD: Tung Chung"),
+    start: str = Query(..., description="Tên ga đi, VD: Central hoặc V_START"),
+    goal:  str = Query(..., description="Tên ga đến, VD: Tung Chung hoặc V_GOAL"),
     algorithm: str = Query("astar", description="Thuật toán: bfs | ucs | greedy | astar"),
+    slat: float = Query(None, description="Vĩ độ điểm Start (nếu dùng V_START)"),
+    slng: float = Query(None, description="Kinh độ điểm Start (nếu dùng V_START)"),
+    glat: float = Query(None, description="Vĩ độ điểm Goal (nếu dùng V_GOAL)"),
+    glng: float = Query(None, description="Kinh độ điểm Goal (nếu dùng V_GOAL)")
 ):
     """
-    Tìm đường ngắn nhất giữa 2 ga bằng thuật toán được chọn.
-
-    **Trả về:**
-    - `path`: danh sách ga theo thứ tự đi
-    - `cost`: tổng km thực tế
-    - `explored`: các ga đã duyệt (để visualize)
-    - `path_segments`: từng đoạn với màu tuyến
-    - `execution_time_ms`: thời gian chạy (ms)
+    Tìm đường ngắn nhất giữa 2 điểm bằng thuật toán được chọn. Hỗ trợ Virtual Nodes.
     """
     algorithm = algorithm.lower()
     if algorithm not in ALGORITHMS:
@@ -242,12 +307,17 @@ def pathfind(
             status_code=400,
             detail=f"Unknown algorithm '{algorithm}'. Valid: {list(ALGORITHMS.keys())}",
         )
-    if not _data.has_node(start):
+        
+    start_coords = {"lat": slat, "lng": slng} if slat and slng else None
+    goal_coords = {"lat": glat, "lng": glng} if glat and glng else None
+
+    # Check node tồn tại chỉ áp dụng với trạm thật
+    if start != "V_START" and not _data.has_node(start):
         raise HTTPException(status_code=404, detail=f"Station '{start}' not found")
-    if not _data.has_node(goal):
+    if goal != "V_GOAL" and not _data.has_node(goal):
         raise HTTPException(status_code=404, detail=f"Station '{goal}' not found")
 
-    return _run_algorithm(algorithm, start, goal)
+    return _run_algorithm(algorithm, start, goal, start_coords, goal_coords)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -258,24 +328,26 @@ def pathfind(
 def compare(
     start: str = Query(..., description="Tên ga đi"),
     goal:  str = Query(..., description="Tên ga đến"),
+    slat: float = Query(None), slng: float = Query(None),
+    glat: float = Query(None), glng: float = Query(None)
 ):
-    """
-    Chạy cả 4 thuật toán trên cùng cặp ga, trả về bảng so sánh:
-    - cost (km), explored_count, path_length, execution_time_ms
-    - is_optimal: true nếu cost = cost tốt nhất trong 4 thuật toán
-    """
-    if not _data.has_node(start):
+    start_coords = {"lat": slat, "lng": slng} if slat and slng else None
+    goal_coords = {"lat": glat, "lng": glng} if glat and glng else None
+
+    # Bỏ check cứng nếu đó là node ảo
+    if start != "V_START" and not _data.has_node(start):
         raise HTTPException(status_code=404, detail=f"Station '{start}' not found")
-    if not _data.has_node(goal):
+    if goal != "V_GOAL" and not _data.has_node(goal):
         raise HTTPException(status_code=404, detail=f"Station '{goal}' not found")
 
     results = {}
     for key in ALGORITHMS:
-        results[key] = _run_algorithm(key, start, goal)
+        # Truyền thêm tham số coords vào _run_algorithm
+        results[key] = _run_algorithm(key, start, goal, start_coords, goal_coords)
 
-    # Find best cost among found paths
     found_costs = [r["cost"] for r in results.values() if r.get("found")]
     best_cost = min(found_costs) if found_costs else None
+    # ... (giữ nguyên phần code summary bên dưới của bạn) ...
 
     summary = []
     for key, r in results.items():
@@ -398,24 +470,24 @@ def get_lines():
 
 TOTAL_STATIONS = 98  # fixed for HK MTR network
 
-@app.get("/api/pathfind/metrics", summary="So sánh metrics 4 thuật toán (lightweight)")
+@app.get("/api/pathfind/metrics", summary="So sánh metrics 4 thuật toán")
 def pathfind_metrics(
     start: str = Query(..., description="Tên ga đi"),
     goal:  str = Query(..., description="Tên ga đến"),
+    slat: float = Query(None), slng: float = Query(None),
+    glat: float = Query(None), glng: float = Query(None)
 ):
-    """
-    Chạy cả 4 thuật toán và trả về bảng so sánh metrics:
-    - cost (km), path_length, explored_count, execution_time_ms
-    - is_optimal, efficiency_ratio, exploration_rate, cost_overhead
+    start_coords = {"lat": slat, "lng": slng} if slat and slng else None
+    goal_coords = {"lat": glat, "lng": glng} if glat and glng else None
 
-    Không trả về coords/segments để nhẹ hơn /api/compare.
-    """
-    if not _data.has_node(start):
+    if start != "V_START" and not _data.has_node(start):
         raise HTTPException(status_code=404, detail=f"Station '{start}' not found")
-    if not _data.has_node(goal):
+    if goal != "V_GOAL" and not _data.has_node(goal):
         raise HTTPException(status_code=404, detail=f"Station '{goal}' not found")
 
-    results = {key: _run_algorithm(key, start, goal) for key in ALGORITHMS}
+    # Truyền thêm tham số coords vào _run_algorithm
+    results = {key: _run_algorithm(key, start, goal, start_coords, goal_coords) for key in ALGORITHMS}
+    # ... (giữ nguyên phần tính toán metrics bên dưới) ...
 
     found_costs = [r["cost"] for r in results.values() if r.get("found") and r.get("cost") is not None]
     best_cost = min(found_costs) if found_costs else None
